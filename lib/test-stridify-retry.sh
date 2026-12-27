@@ -44,7 +44,9 @@ fail() {
 # a per-test mode file, fails the first N calls, then succeeds.
 #
 #   counter file : integer; decremented each call until 0, then mock succeeds
-#   mode file    : "transient" or "terminal" — only matters while counter > 0
+#   mode file    : "transient", "terminal", "unexplained" or "stopped" — only
+#                  matters while counter > 0. Several words are used up one per
+#                  failing call; the last one stays.
 #
 # Stdout on success: a fenced ```json block matching the requirements-decomposer
 # output contract. Stderr on failure: a mode-specific error string.
@@ -55,10 +57,12 @@ set -u
 COUNTER_FILE="$1"
 MODE_FILE="$2"
 remaining="$(cat "$COUNTER_FILE")"
-mode="$(cat "$MODE_FILE")"
+read -r mode rest < "$MODE_FILE"
+[ -z "$rest" ] || printf '%s\n' "$rest" > "$MODE_FILE.next"
 if [ "$remaining" -gt 0 ]; then
   remaining=$(( remaining - 1 ))
   printf '%s' "$remaining" > "$COUNTER_FILE"
+  [ ! -f "$MODE_FILE.next" ] || mv "$MODE_FILE.next" "$MODE_FILE"
   case "$mode" in
     transient)
       printf 'Error: HTTP 529 Overloaded — model provider at capacity\n' >&2
@@ -67,6 +71,14 @@ if [ "$remaining" -gt 0 ]; then
     terminal)
       printf 'Error: subagent returned non-JSON response (contract violation)\n' >&2
       exit 3
+      ;;
+    unexplained)
+      printf '<background-result kind="subagent" sessionID="ses_1" state="error">Unexpected server error</background-result>\n' >&2
+      exit 5
+      ;;
+    stopped)
+      printf '<background-result kind="subagent" sessionID="ses_1" state="cancelled">Subagent cancelled</background-result>\n' >&2
+      exit 6
       ;;
     *)
       printf 'Error: unknown mode %s\n' "$mode" >&2
@@ -92,11 +104,15 @@ BACKOFF_1="${BACKOFF_1:-0}"
 BACKOFF_2="${BACKOFF_2:-0}"
 
 classify_dispatch_error() {
-  # Args: <err_text>. Echoes "transient" or "terminal".
+  # Args: <err_text>. Echoes "transient", "terminal", "unexplained" or "stopped".
+  # In OpenCode 2 the text is the later message, whose tag holds the state.
   local err_text="$1"
   case "$err_text" in
+    *'state="cancelled"'*) echo "stopped"; return ;;
     *529*|*Overloaded*|*overloaded*) echo "transient"; return ;;
     *"Could not resolve"*|*"Connection refused"*|*"timeout"*|*"TLS handshake"*) echo "transient"; return ;;
+    *"nknown agent"*|*"HTTP 4"[0-9][0-9]*) echo "terminal"; return ;;
+    *'state="error"'*) echo "unexplained"; return ;;
     *) echo "terminal" ;;
   esac
 }
@@ -109,6 +125,7 @@ dispatch_with_retry() {
   local mode_file="$2"
   local attempt=1
   local last_error=""
+  local unexplained=0
   local result_file="$TMP/result.$$"
   local err_file
   while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
@@ -125,6 +142,21 @@ dispatch_with_retry() {
     cls="$(classify_dispatch_error "$last_error")"
     if [ "$cls" = "terminal" ]; then
       printf 'TERMINAL: %s\n' "$last_error" >&2
+      rm -f "$result_file"
+      return 1
+    fi
+    if [ "$cls" = "stopped" ]; then
+      printf 'STOPPED: %s\n' "$last_error" >&2
+      rm -f "$result_file"
+      return 1
+    fi
+    if [ "$cls" = "unexplained" ]; then
+      unexplained=$(( unexplained + 1 ))
+      if [ "$unexplained" -lt 2 ] && [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+        attempt=$(( attempt + 1 ))
+        continue
+      fi
+      printf 'EXHAUSTED: %s\n' "$last_error" >&2
       rm -f "$result_file"
       return 1
     fi
@@ -274,6 +306,38 @@ if [ "$log_lines" -le 8 ]; then
 else
   fail "case 8: retry log too long (${log_lines} lines) — prompt may be leaking" "$(cat "$TMP/log8")"
 fi
+
+# --- cases 9 to 12: what only OpenCode 2 reports ----------------------------
+
+run_modes() { # run_modes <label> <modes> <failing calls> <attempts> <end> — <end> is OK, EXHAUSTED, TERMINAL or STOPPED
+  local ended=OK made
+  echo "$3" > "$TMP/counter9"
+  echo "$2" > "$TMP/mode9"
+  dispatch_with_retry "$TMP/counter9" "$TMP/mode9" >/dev/null 2>"$TMP/log9" \
+    || ended="$(sed -n 's/^\([A-Z]*\): .*/\1/p' "$TMP/log9" | tail -n 1)"
+  made="$(grep -c '^dispatching attempt' "$TMP/log9" || true)"
+  if [ "$made" = "$4" ] && [ "$ended" = "$5" ]; then pass "$1"; else fail "$1" "attempts $made, ended $ended"; fi
+}
+run_modes "case 9: an unexplained error, then an answer: 2 attempts" "unexplained" 1 2 OK
+run_modes "case 9: two unexplained errors: 2 attempts, then the fallback" "unexplained" 5 2 EXHAUSTED
+run_modes "case 9: transient, then two unexplained: 3 attempts" "transient unexplained" 5 3 EXHAUSTED
+run_modes "case 9: unexplained, transient, unexplained: 3 attempts" "unexplained transient unexplained" 5 3 EXHAUSTED
+run_modes "case 9: transient twice, then unexplained: the cap of 3 holds" "transient transient unexplained" 5 3 EXHAUSTED
+run_modes "case 9: unexplained, then transient twice: the cap of 3 holds" "unexplained transient" 5 3 EXHAUSTED
+run_modes "case 9: unexplained, then a contract violation: 2 attempts, no fallback" "unexplained terminal" 5 2 TERMINAL
+run_modes "case 10: an agent that somebody stopped is not started again" "stopped" 5 1 STOPPED
+run_modes "case 10: nor when it was stopped on the second attempt" "transient stopped" 5 2 STOPPED
+
+class_is() { # class_is <label> <text> <class>
+  local got
+  got="$(classify_dispatch_error "$2")"
+  if [ "$got" = "$3" ]; then pass "$1"; else fail "$1" "classified as $got"; fi
+}
+class_is "case 11: a failed call with an unknown agent is terminal" 'Unknown agent: requirements-decomposer' terminal
+class_is "case 11: a refused start is terminal" 'Subagent denied: requirements-decomposer' terminal
+class_is "case 12: an OpenCode 2 error that names an overload is transient" '<background-result kind="subagent" state="error">Overloaded</background-result>' transient
+class_is "case 12: one that names a hard 4xx is terminal" '<background-result kind="subagent" state="error">HTTP 400 Bad Request</background-result>' terminal
+class_is "case 12: one without any text is unexplained" '<background-result kind="subagent" state="error"></background-result>' unexplained
 
 # --- the documented schedule in commands/stridify.md -----------------------
 # The same sentinels lib/test-stridify-retry.ps1 asserts: the reference loop

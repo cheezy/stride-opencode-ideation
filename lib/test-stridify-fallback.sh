@@ -61,7 +61,10 @@ chmod +x "$TMP/mock_always_fail.sh"
 #   step_7_5_save_prompt_and_exit \
 #     <prompt-text> <last-error> \
 #     <source-path> <source-sha> <source-ts> \
-#     <slug-for-path> <target-batch-path> <goal-meta>
+#     <slug-for-path> <target-batch-path> <goal-meta> <attempts>
+#
+# <attempts> is the number of dispatches made, 0 to 3; 0 means that the
+# session offers no agent tool.
 #
 # <goal-meta> is either the literal string "(no --goal)" or
 # "<name>|<index>|<slug>" — a 3-field pipe-separated tuple.
@@ -78,6 +81,8 @@ step_7_5_save_prompt_and_exit() {
   local slug_for_path="$6"
   local target_batch_path="$7"
   local goal_meta="$8"
+  local attempts="$9"
+  [ "$attempts" -gt 0 ] || last_err="this session offers no agent tool"
 
   local source_dir
   source_dir="$(dirname "$source_path")"
@@ -102,7 +107,7 @@ step_7_5_save_prompt_and_exit() {
     printf -- '- **Source requirements doc:** %s\n' "$source_path"
     printf -- '- **Source SHA-256:** %s\n' "$source_sha"
     printf -- '- **Per-goal scope:** %s\n' "$scope_line"
-    printf -- '- **Attempts before exhaustion:** 3\n\n'
+    printf -- '- **Attempts before exhaustion:** %s\n\n' "$attempts"
     printf '## Last error from subagent\n\n'
     printf '%s\n\n' "$last_err"
     printf '## Subagent prompt (literal — paste this into a fresh session)\n\n'
@@ -129,9 +134,13 @@ step_7_5_save_prompt_and_exit() {
   fi
 
   {
-    printf 'stride-ideation: retries exhausted (3/3 transient failures).\n'
+    if [ "$attempts" -gt 0 ]; then
+      printf 'stride-ideation: retries exhausted (%s/3 attempts failed).\n' "$attempts"
+    else
+      printf 'stride-ideation: this session offers no agent tool, so the document was not decomposed.\n'
+    fi
     printf 'Saved decomposer prompt to: %s\n' "$prompt_path"
-    printf 'Last error from the final attempt:\n  %s\n' "$(printf '%s' "$last_err" | head -n1)"
+    [ "$attempts" -eq 0 ] || printf 'Last error from the final attempt:\n  %s\n' "$(printf '%s' "$last_err" | head -n1)"
     printf '\n'
     printf 'To recover: paste the prompt block from that file into a fresh\n'
     printf 'session; save the JSON response as %s; then run\n' "$target_batch_path"
@@ -164,7 +173,7 @@ dispatch_and_fallback() {
   step_7_5_save_prompt_and_exit \
     "$prompt" "$last_err" \
     "$source_path" "$source_sha" "$source_ts" \
-    "$slug_for_path" "$target_batch_path" "$goal_meta"
+    "$slug_for_path" "$target_batch_path" "$goal_meta" "$(( attempt - 1 ))"
   return $?
 }
 
@@ -351,6 +360,40 @@ if find "$TMP" -name '*-stride-batch*.json' -print -quit | grep -q .; then
   fail "case 8: a stride-batch JSON file was written in the fallback branch (regression)"
 else
   pass "case 8: no partial batch JSON written in fallback branch (pitfall avoided)"
+fi
+
+# === case 9: the number of attempts is the number made ====================
+
+fallback_after() { # fallback_after <attempts> <slug> — the fallback itself, without the loop
+  step_7_5_save_prompt_and_exit "$PROMPT_BODY" "Unexpected server error" \
+    "$SOURCE_PATH" "$SOURCE_SHA" "$SOURCE_TS" "$2" "$TARGET_BATCH" "(no --goal)" "$1" >/dev/null 2>"$TMP/$2.log" || true
+  saved="$TMP/${SOURCE_TS}-$2-decomposer-prompt.md"
+}
+says() { # says <label> <file> <text>
+  if grep -qF -- "$3" "$2"; then pass "$1"; else fail "$1" "$(head -n 12 "$2")"; fi
+}
+says_not() { # says_not <label> <file> <text>
+  if grep -qF -- "$3" "$2"; then fail "$1" "$(head -n 12 "$2")"; else pass "$1"; fi
+}
+says "case 9: after 3 attempts the file says 3" "$expected_path" "**Attempts before exhaustion:** 3"
+says "case 9: and so does the summary" "$TMP/run1.log" "retries exhausted (3/3 attempts failed)."
+fallback_after 2 two-attempts
+says "case 9: after 2 unexplained errors the file says 2" "$saved" "**Attempts before exhaustion:** 2"
+says "case 9: and so does the summary, with the error" "$TMP/two-attempts.log" "retries exhausted (2/3 attempts failed)."
+says "case 9: which it names" "$TMP/two-attempts.log" "Unexpected server error"
+fallback_after 0 no-agent-tool
+says "case 9: with no agent tool the file says 0" "$saved" "**Attempts before exhaustion:** 0"
+says "case 9: and why" "$saved" "this session offers no agent tool"
+says "case 9: and holds the prompt" "$saved" "Requirements document:"
+says "case 9: the summary says that nothing was decomposed" "$TMP/no-agent-tool.log" "this session offers no agent tool, so the document was not decomposed."
+says_not "case 9: and not that retries were exhausted" "$TMP/no-agent-tool.log" "retries exhausted"
+says_not "case 9: nor a last error" "$TMP/no-agent-tool.log" "Last error"
+
+# The command prints the same lines (an installed lib/ has no commands/ beside it).
+STRIDIFY_MD="${SCRIPT_DIR}/../commands/stridify.md"
+if [ -f "$STRIDIFY_MD" ]; then
+  says "case 9: stridify.md has the summary line" "$STRIDIFY_MD" "stride-ideation: retries exhausted (<attempts made>/3 attempts failed)."
+  says "case 9: stridify.md has the line for no agent tool" "$STRIDIFY_MD" "stride-ideation: this session offers no agent tool, so the document was not decomposed."
 fi
 
 # --- the same tests in zsh -------------------------------------------------

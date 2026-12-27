@@ -6,7 +6,8 @@
 # file; and checks both templates are unchanged by OpenCode's expansion.
 #
 # The fragments themselves are bash, so running them in fresh shells is
-# covered by test-command-templates.sh only.
+# covered by test-command-templates.sh only. So are the rules about the text:
+# both versions' tool names, background answers and shell marks.
 #
 # Run:
 #   pwsh -NoProfile -File lib/test-command-templates.ps1

@@ -48,7 +48,10 @@ function Read-FileRaw([string]$path) {
 #   Step-75SavePromptAndExit `
 #     <prompt-text> <last-error> `
 #     <source-path> <source-sha> <source-ts> `
-#     <slug-for-path> <target-batch-path> <goal-meta>
+#     <slug-for-path> <target-batch-path> <goal-meta> <attempts>
+#
+# <attempts> is the number of dispatches made, 0 to 3; 0 means that the
+# session offers no agent tool.
 #
 # <goal-meta> is either the literal string "(no --goal)" or
 # "<name>|<index>|<slug>" — a 3-field pipe-separated tuple.
@@ -67,9 +70,11 @@ function Step-75SavePromptAndExit {
         [string]$SourceTs,
         [string]$SlugForPath,
         [string]$TargetBatchPath,
-        [string]$GoalMeta
+        [string]$GoalMeta,
+        [int]$Attempts
     )
 
+    if ($Attempts -eq 0) { $LastErr = 'this session offers no agent tool' }
     $sourceDir = Split-Path -Parent $SourcePath
     $promptPath = Sti-UniquePath -Dir $sourceDir -Timestamp $SourceTs `
         -Slug $SlugForPath -Artifact 'decomposer-prompt' -Extension 'md'
@@ -90,7 +95,7 @@ function Step-75SavePromptAndExit {
         "- **Source requirements doc:** $SourcePath"
         "- **Source SHA-256:** $SourceSha"
         "- **Per-goal scope:** $scopeLine"
-        '- **Attempts before exhaustion:** 3'
+        "- **Attempts before exhaustion:** $Attempts"
         ''
         '## Last error from subagent'
         ''
@@ -128,10 +133,16 @@ function Step-75SavePromptAndExit {
     }
 
     $lastErrFirstLine = ($LastErr -split "`r?`n")[0]
-    [Console]::Error.WriteLine('stride-ideation: retries exhausted (3/3 transient failures).')
+    if ($Attempts -gt 0) {
+        [Console]::Error.WriteLine("stride-ideation: retries exhausted ($Attempts/3 attempts failed).")
+    } else {
+        [Console]::Error.WriteLine('stride-ideation: this session offers no agent tool, so the document was not decomposed.')
+    }
     [Console]::Error.WriteLine("Saved decomposer prompt to: $promptPath")
-    [Console]::Error.WriteLine('Last error from the final attempt:')
-    [Console]::Error.WriteLine("  $lastErrFirstLine")
+    if ($Attempts -gt 0) {
+        [Console]::Error.WriteLine('Last error from the final attempt:')
+        [Console]::Error.WriteLine("  $lastErrFirstLine")
+    }
     [Console]::Error.WriteLine('')
     [Console]::Error.WriteLine('To recover: paste the prompt block from that file into a fresh')
     [Console]::Error.WriteLine("session; save the JSON response as $TargetBatchPath; then run")
@@ -172,7 +183,7 @@ function Invoke-DispatchAndFallback {
     Set-Content -LiteralPath (Join-Path $TMP 'sentinel') -Encoding UTF8 -Value 'FALLBACK_REACHED'
     return Step-75SavePromptAndExit $Prompt $lastErr `
         $SourcePath $SourceSha $SourceTs `
-        $SlugForPath $TargetBatchPath $GoalMeta
+        $SlugForPath $TargetBatchPath $GoalMeta ($attempt - 1)
 }
 
 # In-process `2>` cannot capture [Console]::Error output, so each dispatch run
@@ -406,6 +417,32 @@ Requirements document:
     } else {
         Pass 'case 8: no partial batch JSON written in fallback branch (pitfall avoided)'
     }
+
+    # === case 9: the number of attempts is the number made ====================
+
+    function Assert-Text([string]$Label, [string]$Text, [string]$Needle, [bool]$Held = $true) {
+        if ($Text.Contains($Needle) -eq $Held) { Pass "case 9: $Label" } else { Fail "case 9: $Label" $Text }
+    }
+    function Get-Fallback([int]$Attempts, [string]$Slug) {
+        $log = Join-Path $TMP "$Slug.log"
+        $null = Invoke-WithStderrLog $log {
+            Step-75SavePromptAndExit $PromptBody 'Unexpected server error' $SourcePath $SourceSha $SourceTs $Slug $TargetBatch '(no --goal)' $Attempts
+        }
+        return @((Read-FileRaw (Join-Path $TMP "$SourceTs-$Slug-decomposer-prompt.md")), (Read-FileRaw $log))
+    }
+    Assert-Text 'after 3 attempts the file says 3' $firstContent '**Attempts before exhaustion:** 3'
+    Assert-Text 'and so does the summary' $run1Content 'retries exhausted (3/3 attempts failed).'
+    $two = Get-Fallback 2 'two-attempts'
+    Assert-Text 'after 2 unexplained errors the file says 2' $two[0] '**Attempts before exhaustion:** 2'
+    Assert-Text 'and so does the summary, with the error' $two[1] 'retries exhausted (2/3 attempts failed).'
+    Assert-Text 'which it names' $two[1] 'Unexpected server error'
+    $none = Get-Fallback 0 'no-agent-tool'
+    Assert-Text 'with no agent tool the file says 0' $none[0] '**Attempts before exhaustion:** 0'
+    Assert-Text 'and why' $none[0] 'this session offers no agent tool'
+    Assert-Text 'and holds the prompt' $none[0] 'Requirements document:'
+    Assert-Text 'the summary says that nothing was decomposed' $none[1] 'this session offers no agent tool, so the document was not decomposed.'
+    Assert-Text 'and not that retries were exhausted' $none[1] 'retries exhausted' $false
+    Assert-Text 'nor a last error' $none[1] 'Last error' $false
 } finally {
     Remove-Item -Recurse -Force $TMP -ErrorAction SilentlyContinue
 }

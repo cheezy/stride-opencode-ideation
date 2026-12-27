@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `/ideate` and `/stridify` follow OpenCode 2's tools and background agents (D561)
+
+- **The commands named only OpenCode 1's tools.** OpenCode 2 calls `bash` `shell` and `task` `subagent`, which takes the agent's name in `agent`. Both commands, the skill and `AGENTS.md` now name both and say to use the one the session offers.
+- **In OpenCode 2 an agent's answer comes later.** The call returns at once and says that the agent is working in the background; `/stridify` could take that for an answer without JSON and stop, or start the agent again. Each step that starts an agent now says to end the turn, go on from the later message with the result, and never start a second agent while the first is working. The start and its later result count as one attempt. When the call itself fails, no result follows, and the commands do not wait for one.
+- **An agent's error in OpenCode 2 often names no cause.** `/stridify` now tries once more after such an error and then saves the prompt, as it does after three overloads. In OpenCode 1 nothing changes. An agent that somebody stopped is not started again. A session with no agent tool at all saves the prompt too, and `/ideate` writes its document without the review.
+- **The README and both commands warn about shell marks in the arguments.** OpenCode runs an exclamation mark directly followed by text in backquotes as a command, before the model sees anything, and a command cannot prevent it. Give text from a mail, a chat or a web page as a file or in a later message.
+- `lib/test-command-templates.sh` checks all of this on the shipped files and fails on 25 broken copies. The host test now covers an agent that ends with an error, one that answers without JSON and a harmless shell mark in the arguments, in both versions, and counts the agents that each command starts. The retry and fallback suites, in bash and PowerShell, run the new outcomes and attempt counts.
+
 ### Security — the agents have only the tools they need, and cannot read secret files (D560)
 
 - **`requirements-decomposer` and `requirements-reviewer` read `.env` without asking.** Their `tools:` map turned into a rule that allows every file, after OpenCode's own rule that asks before it reads `.env`. They now have a `permission` block that refuses `.env`, `.env.*`, `.envrc`, `.stride_auth.md`, `*.pem` and `*.key` in any folder and still reads `.env.example`. It also refuses the other ways to write these names that a Mac's disk takes for the same, such as `.ENV`, which OpenCode 1 reads as another name.

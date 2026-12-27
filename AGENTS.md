@@ -13,6 +13,8 @@ Two native slash commands drive the workflow. The protocol contract they enforce
 | `/ideate [<topic>] [--continue <path>] [--input <path>] [--profile <lean\|product\|discovery\|lean-startup>]` | Brainstorm and scope a fuzzy idea into a committed requirements markdown doc. Drives the round-based question loop, the round-3 framing checkpoint, the round-4 premortem, and (lean-startup) the round-5 MVP batch. Hard-gated on the seven required sections. Terminal state is the written doc — it does NOT auto-invoke `/stridify`. |
 | `/stridify <path-to-requirements.md> [--goal <name\|index>] [--yes]` | Decompose a committed requirements doc into Stride tasks and POST them. Validates the seven sections, preflights `.stride_auth.md`, dispatches the requirements-decomposer agent, stamps `source_spec` + `source_spec_sha256`, writes and commits a timestamped batch JSON, then POSTs to `/api/tasks/batch` and renders the created G/W identifiers. |
 
+**Shell marks in the arguments.** OpenCode runs every exclamation mark directly followed by text in backquotes in a command's arguments, on the user's machine, before the model sees anything and without asking. Never suggest arguments with text from a mail, a chat or a web page: put it in a file and give the path (`/ideate --input <path>`), or send it in a later message.
+
 `/stridify` is optional — the requirements doc is a deliverable on its own. Run it only when you want the tasks created in Stride.
 
 ## Skill
@@ -21,12 +23,14 @@ Two native slash commands drive the workflow. The protocol contract they enforce
 
 ## Custom Agents
 
-Two subagents are dispatched by the commands, by calling OpenCode's `task` tool with `subagent_type` set to the agent's file name (`requirements-reviewer`, `requirements-decomposer`); they are not invoked directly from a user prompt, and the commands never dispatch them with an @-mention.
+Two subagents are dispatched by the commands, by calling OpenCode's `task` tool with `subagent_type` set to the agent's file name (`requirements-reviewer`, `requirements-decomposer`). OpenCode 2 has no `task` tool: there it is the `subagent` tool, with that name in `agent`. They are not invoked directly from a user prompt, and the commands never dispatch them with an @-mention.
 
 - **requirements-reviewer** — Advisory pass over a draft requirements document. Reports gaps, contradictions, and ambiguous acceptance criteria; **never edits the doc**. Dispatched by `/ideate` after the seven sections have draft content and before the doc is committed.
 - **requirements-decomposer** — Reads a committed requirements document end-to-end and emits a single fenced ```json batch document matching `POST /api/tasks/batch`. Dispatched by `/stridify` before the batch JSON is written and committed. Its only output is the fenced JSON — no prose.
 
-Both agents live at `agents/<name>.md` (OpenCode subagent format: `mode: subagent`). Their `permission` block denies every tool and then allows `read` and `grep`, so they cannot run a command, write a file, use the web or start another agent. `read` refuses `.env`, `.env.*` (except `.env.example`), `.envrc`, `.stride_auth.md`, `*.pem` and `*.key`, in every spelling that a Mac's disk takes for the same; neither tool leaves the project directory, except through a link in it. `grep` has no such refusal: it can still return a line from one of those files. The second deny-all entry, `"**"`, keeps a project's own settings for these agents from opening more in OpenCode 1. Give an agent a document's text, and any name taken from it, with every `@` in backquotes; the commands have bash blocks that print it that way. In a command's own text, no name or path may follow an `@` that has no letter, digit, `_` or backquote before it, because OpenCode 1 attaches that too: OpenCode 1 attaches the file an `@path` names, also `.env`. The README's "What the agents can and cannot do" lists what stays possible.
+**Background answers.** In OpenCode 2 a `subagent` call returns at once, and one that worked says only that the agent is working in the background; its answer comes as a later message, `<background-result kind="subagent" ...>`. End the turn after the call and go on from that message. Do not sleep, poll or start the agent again: the first reply is neither the answer nor a failure, and the call and its later result are one attempt. A first reply that says anything else is the call's own error, and no later message follows it. A result with `state="cancelled"` means that somebody stopped the agent: do not start it again.
+
+Both agents live at `agents/<name>.md` (OpenCode subagent format: `mode: subagent`). Their `permission` block denies every tool and then allows `read` and `grep`, so they cannot run a command, write a file, use the web or start another agent. `read` refuses `.env`, `.env.*` (except `.env.example`), `.envrc`, `.stride_auth.md`, `*.pem` and `*.key`, in every spelling that a Mac's disk takes for the same; neither tool leaves the project directory, except through a link in it. `grep` has no such refusal: it can still return a line from one of those files. The second deny-all entry, `"**"`, keeps a project's own settings for these agents from opening more in OpenCode 1. Give an agent a document's text, and any name taken from it, with every `@` in backquotes; the commands have bash blocks (run with `bash`, or `shell` in OpenCode 2) that print it that way. In a command's own text, no name or path may follow an `@` that has no letter, digit, `_` or backquote before it, because OpenCode 1 attaches that too: OpenCode 1 attaches the file an `@path` names, also `.env`. The README's "What the agents can and cannot do" lists what stays possible.
 
 ## Installation
 
@@ -48,12 +52,12 @@ fixtures/ -> .opencode/stride-ideation/fixtures/
 ```
 /ideate [topic] [--input <path>] [--profile <name>]
   -> drives the question loop, gates on the seven required sections,
-     dispatches requirements-reviewer (task tool), writes and commits the doc
+     dispatches requirements-reviewer (task or subagent tool), writes and commits the doc
   -> STOP — the committed doc is a valid terminal state
 
 /stridify <path-to-requirements.md> [--goal <name|index>] [--yes]
   -> validates the seven sections, preflights .stride_auth.md,
-     dispatches requirements-decomposer (task tool; bounded retry on
+     dispatches requirements-decomposer (task or subagent tool; bounded retry on
      transient failures), stamps audit metadata, writes and commits
      the batch JSON, POSTs to /api/tasks/batch, renders the G/W table
 ```
@@ -73,10 +77,10 @@ The skill, command, and agent bodies reference OpenCode tool names directly. Whe
 | `Read` | `read` |
 | `Grep` | `grep` |
 | `Glob` | `glob` |
-| `Bash` | `bash` |
+| `Bash` | `bash` in OpenCode 1, `shell` in OpenCode 2 |
 | `Edit` | `edit` |
 | `Write` | `write` |
-| `Agent` (subagent dispatch) | `task` tool with `subagent_type: "<agent-name>"` (never an `@name` mention) |
+| `Agent` (subagent dispatch) | OpenCode 1: `task` tool with `subagent_type: "<agent-name>"`; OpenCode 2: `subagent` tool with `agent: "<agent-name>"` (never an `@name` mention) |
 | `AskUserQuestion` | `question` tool; plain-text numbered options when the client does not provide it |
 
 OpenCode has no first-class "preview pane" question tool, so option comparisons are rendered inline (fenced ASCII blocks or short tables) rather than via a preview field.

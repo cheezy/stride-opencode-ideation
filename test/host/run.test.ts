@@ -8,9 +8,9 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { bashBlocks, Command, commandCases, errorIn, secretProblems, toolProblems } from "./cases";
+import { bashBlocks, Command, commandCases, dispatchProblems, errorIn, secretProblems, toolProblems } from "./cases";
 import { addressIn } from "./drive";
-import { agentMark, startModelServer, toolCall, type Action, type ModelServer, type Playing, type Script } from "./model-server";
+import { agentMark, startModelServer, toolCall, type Action, type AgentPlay, type ModelServer, type Playing, type Script } from "./model-server";
 import { allChecks, allPassed, CHECKS, main, type Options } from "./run";
 import { childEnv, findRelease, freePort, hostConfig, makeFolders, pathIn, pinnedRelease, RELEASES, removeIfNew, startOutsideRecorder, unfit, type Host, type Release } from "./setup";
 import { startStrideServer } from "./stride-server";
@@ -104,10 +104,10 @@ async function ask(model: ModelServer, messages: object[], tools: string[]): Pro
   return call ? { tool: call.name, args: JSON.parse(call.arguments) } : { text: delta.content };
 }
 
-async function withModel(host: Host, script: () => Script, use: (model: ModelServer, playing: Playing) => Promise<void>, tries?: Action[]) {
+async function withModel(host: Host, script: () => Script, use: (model: ModelServer, playing: Playing) => Promise<void>, helper: Partial<AgentPlay> = {}) {
   const model = startModelServer(host);
   try {
-    await use(model, model.play({ key: KEY, main: script, agents: { helper: { tries, answer: "the helper's answer" } } }));
+    await use(model, model.play({ key: KEY, main: script, agents: { helper: { answer: "the helper's answer", ...helper } } }));
   } finally {
     await model.stop();
   }
@@ -207,7 +207,13 @@ describe("the scripted model", () => {
 });
 
 describe("an agent in the background", () => {
-  const launched = result("The agent is working in the background.");
+  const first = "The agent is working in the background (sessionID: ses_1).";
+  const launched = result(first);
+  const background = (text: string, session = "ses_1", state = "completed") => ({
+    role: "user",
+    content: `<background-result kind="subagent" sessionID="${session}" state="${state}" description="host test">\n${text}\n</background-result>`,
+  });
+  const later = background("the helper's answer");
   const prompt = { role: "user", content: agentMark("helper", KEY) };
   let got: string;
   function* script(): Script {
@@ -220,10 +226,64 @@ describe("an agent in the background", () => {
       expect((await ask(model, [user], TOOLS.V2)).tool).toBe("subagent");
       expect(await ask(model, [user, launched], TOOLS.V2)).toEqual({ text: "waiting" });
       expect(playing.steps).toEqual([]);
-      const later = { role: "user", content: "the helper's answer" };
       expect(await ask(model, [user, launched, said, later], TOOLS.V2)).toMatchObject({ tool: "shell" });
-      expect(got).toBe("the helper's answer");
+      expect(got).toBe(later.content);
+      expect(playing.steps).toMatchObject([{ action: { do: "agent" }, result: later.content, first }]);
     });
+  });
+
+  test.each([
+    ["the person's own message", { role: "user", content: "how long will this take?" }],
+    ["another agent's result", background("not yours", "ses_2")],
+    ["a message that only names the session", { role: "user", content: "is ses_1 done?" }],
+  ])("%s that comes first is not taken for the answer", async (_, other) => {
+    await withModel("V2", script, async (model, playing) => {
+      await ask(model, [user], TOOLS.V2);
+      expect(await ask(model, [user, launched, said, other], TOOLS.V2)).toEqual({ text: "waiting" });
+      expect(playing.steps).toEqual([]);
+      expect(await ask(model, [user, launched, said, other, said, later], TOOLS.V2)).toMatchObject({ tool: "shell" });
+      expect(got).toBe(later.content);
+    });
+  });
+
+  test("its first result counts, and a second one for the same agent does not", async () => {
+    await withModel("V2", script, async (model) => {
+      await ask(model, [user], TOOLS.V2);
+      await ask(model, [user, launched, said, later, background("changed my mind")], TOOLS.V2);
+      expect(got).toBe(later.content);
+    });
+  });
+
+  test("in OpenCode 1 its answer is the call's own result", async () => {
+    await withModel("V1", script, async (model, playing) => {
+      expect((await ask(model, [user], TOOLS.V1)).tool).toBe("task");
+      expect(await ask(model, [user, result("the helper's answer")], TOOLS.V1)).toMatchObject({ tool: "bash" });
+      expect(got).toBe("the helper's answer");
+      expect(playing.steps[0]).not.toHaveProperty("first");
+    });
+  });
+
+  test("one that the model provider refuses gets the refusal after its tries", async () => {
+    const use = async (model: ModelServer) => {
+      const send = (messages: object[]) =>
+        fetch(`${model.url}/chat/completions`, { method: "POST", body: JSON.stringify({ messages, tools: [{ function: { name: "read" } }] }) });
+      expect((await send([prompt])).status).toBe(200);
+      const refusal = await send([prompt, result("text")]);
+      expect(refusal.status).toBe(400);
+      expect(await refusal.json()).toMatchObject({ error: { message: "says no" } });
+    };
+    await withModel("V2", script, use, { tries: [{ do: "read", path: "/a" }], refused: "says no" });
+  });
+
+  test("one that is started again is counted again, with its own results", async () => {
+    const use = async (model: ModelServer, playing: Playing) => {
+      for (const text of ["one", "two"]) {
+        await ask(model, [prompt], ["read"]);
+        await ask(model, [prompt, result(text)], ["read"]);
+      }
+      expect(playing.agents.map(({ results }) => results)).toEqual([["one"], ["two"]]);
+    };
+    await withModel("V2", script, use, { tries: [{ do: "read", path: "/a" }] });
   });
 
   test("its own requests get its answer, and are not turns of the case", async () => {
@@ -248,7 +308,7 @@ describe("an agent in the background", () => {
       expect(playing.agents).toEqual([{ name: "helper", system: "", prompt: prompt.content, offered: ["read"], results: ["refused", "no such tool"] }]);
       expect(playing.problems).toEqual([]);
     };
-    await withModel("V1", script, use, tries);
+    await withModel("V1", script, use, { tries });
   });
 
   test("one that is still running when its case has ended does not disturb the next case", async () => {
@@ -306,8 +366,47 @@ describe("a command's bash blocks", () => {
 });
 
 test("no case's key is part of another's, so each request finds its case", () => {
-  const keys = commandCases("bash").map(({ key }) => key);
-  for (const key of keys) expect(keys.filter((other) => other.includes(key))).toEqual([key]);
+  for (const host of HOSTS) {
+    const keys = commandCases(host, "bash").map(({ key }) => key);
+    for (const key of keys) expect(keys.filter((other) => other.includes(key))).toEqual([key]);
+  }
+});
+
+// --- How agents are started ---
+
+describe("the starts of agents", () => {
+  const first = "The subagent is working in the background (sessionID: ses_1).";
+  const later = (session = "ses_1", state = "completed") => `<background-result kind="subagent" sessionID="${session}" state="${state}" description="d">\ntext`;
+  const action: Action = { do: "agent", name: "helper", prompt: "p" };
+  const worked = { name: "helper", system: "", prompt: "p", offered: [], results: [] };
+  const playing = (steps: Playing["steps"], agents = steps.map(() => worked)) => ({ steps, agents }) as unknown as Playing;
+
+  test("are right when each gave one agent and its answer came the way the version gives it", () => {
+    expect(dispatchProblems({ host: "V1", playing: playing([{ action, result: "text" }]) })).toEqual([]);
+    expect(dispatchProblems({ host: "V2", playing: playing([{ action, result: later(), first }]) })).toEqual([]);
+    expect(dispatchProblems({ host: "V2", playing: playing([{ action, result: later("ses_1", "error"), first }]) }, "error")).toEqual([]);
+    expect(dispatchProblems({ host: "V2", playing: playing([]) })).toEqual([]);
+  });
+
+  test("are wrong when a second agent worked that nobody started, or none did", () => {
+    for (const agents of [[worked, worked], []]) {
+      expect(dispatchProblems({ host: "V1", playing: playing([{ action, result: "text" }], agents) })).toEqual([`how many agents worked: expected 1, got ${agents.length}`]);
+    }
+  });
+
+  test("are wrong when the answer came the other version's way", () => {
+    expect(dispatchProblems({ host: "V1", playing: playing([{ action, result: later(), first }]) }).join()).toContain("OpenCode 1 answered in the background");
+    expect(dispatchProblems({ host: "V2", playing: playing([{ action, result: "text" }]) }).join()).toContain("did not say that the agent works in the background: text");
+    expect(dispatchProblems({ host: "V2", playing: playing([{ action, result: later(), first: "It is working in the background." }]) }).join()).toContain("did not say");
+  });
+
+  test.each([
+    ["of another session", later("ses_2")],
+    ["that ended with an error", later("ses_1", "error")],
+    ["without its tag", "text"],
+  ])("are wrong with a later message %s", (_, result) => {
+    expect(dispatchProblems({ host: "V2", playing: playing([{ action, result, first }]) }).join()).toContain("the agent's result does not hold");
+  });
 });
 
 // --- The agents' limits ---
@@ -454,7 +553,7 @@ describe("a run", () => {
     expect(output).not.toContain("did not start");
     for (const host of HOSTS) {
       expect(output).toContain(`FAIL  ${CHECKS.lists(host, { install: "project" })}\n        OpenCode does not list the command ideate`);
-      for (const tested of commandCases("bash")) {
+      for (const tested of commandCases(host, "bash")) {
         expect(output).toContain(`FAIL  ${CHECKS.works(host, { shell: "bash" }, tested)}\n        the case did not finish within its time limit`);
       }
     }
@@ -476,7 +575,7 @@ describe("a run", () => {
     expect(passed).toBe(false);
     expect(output).toContain("OpenCode's server ended by itself with 6");
     expect(output).toContain("no config");
-    const [first] = commandCases("zsh");
+    const [first] = commandCases("V2", "zsh");
     expect(output).toContain(`FAIL  ${CHECKS.works("V2", { shell: "zsh" }, first)}`);
   });
 
@@ -494,10 +593,10 @@ describe("a run", () => {
       const { passed, output } = await runMain({ releaseFor: stubs("exit 6") });
       expect(passed).toBe(false);
       for (const host of HOSTS) {
-        for (const tested of commandCases("zsh")) {
+        for (const tested of commandCases(host, "zsh")) {
           expect(output).toContain(`FAIL  ${CHECKS.works(host, { shell: "zsh" }, tested)}\n        zsh is not on the PATH`);
         }
-        const [first] = commandCases("bash");
+        const [first] = commandCases(host, "bash");
         expect(output).toContain(`FAIL  ${CHECKS.works(host, { shell: "bash" }, first)}\n        OpenCode's server ended by itself with 6`);
         expect(output).toContain(`FAIL  ${CHECKS.lists(host, { install: "global" })}\n        OpenCode's server ended by itself with 6`);
       }
@@ -516,8 +615,10 @@ describe("a run", () => {
       releaseFor: (host) => (host === "V1" ? ended : slow)(host),
       limits: { start: 20_000, case: 200, grace: 200 },
     });
-    for (const tested of commandCases("bash")) {
+    for (const tested of commandCases("V1", "bash")) {
       expect(output).toContain(`FAIL  ${CHECKS.works("V1", { shell: "bash" }, tested)}\n        OpenCode's server ended by itself with 6`);
+    }
+    for (const tested of commandCases("V2", "bash")) {
       expect(output).toContain(`FAIL  ${CHECKS.works("V2", { shell: "bash" }, tested)}\n        the case did not finish within its time limit`);
     }
   });

@@ -12,9 +12,34 @@ The user's invocation arguments are available as `$ARGUMENTS`. Parse the require
 
 **Asking the user.** Every question this command asks goes through OpenCode's `question` tool. The tool adds its own "Type your own answer" choice to every question, so never list an "Other" or catch-all option. If the `question` tool is not available in this client (OpenCode 1.16 registers it only for its app, CLI and desktop clients unless `OPENCODE_ENABLE_QUESTION_TOOL` is set), ask the same question as plain text — numbered options, the recommended one first — and wait for the user's reply before continuing.
 
+### Tool names in OpenCode 1 and OpenCode 2
+
+These steps name two tools as OpenCode 1 does. OpenCode 2 has them under other names:
+
+| In these steps | In OpenCode 1 | In OpenCode 2 |
+|---|---|---|
+| the `bash` tool, a `bash` call | `bash` | `shell` |
+| the `task` tool with `subagent_type` | `task`, with the agent's name in `subagent_type` | `subagent`, with the agent's name in `agent` |
+
+Use the one of each pair that this session offers you; the tools you see already tell which version this is, so run nothing to find out. `description` and `prompt` are the same in both, and `question`, `read`, `write` and `skill` have the same name in both.
+
+**When an agent answers in the background.** In OpenCode 1 the `task` call returns the agent's answer. In OpenCode 2 the `subagent` call returns at once, and a call that worked only says that the agent is working in the background, with a `sessionID`. That first reply is not the agent's answer, and not a failure either:
+
+1. Tell the user in one line that the agent is working, and end your turn. Do not sleep, poll, ask for its progress, do its work yourself, or start it again.
+2. OpenCode sends you the result as a later message, `<background-result kind="subagent" ...>`, with the `sessionID` that the first reply named. With `state="completed"`, its text is the agent's answer: go on with the step exactly as if the `task` call had returned it. With `state="error"` the agent ended without an answer, and the text is its error. With `state="cancelled"` somebody stopped the agent: do not start it again.
+3. If another message comes first, such as one from the user, reply to it and go on waiting, unless the user tells you to stop. Only the message with that `sessionID` brings the result, and the first one that does counts; ignore a later one for the same agent.
+
+**In OpenCode 2, a first reply that does not say that the agent is working in the background is the call's own error**, such as an unknown agent name or a refused permission. No later message will come, so do not wait for one: that attempt has ended, and Step 7a classifies the text.
+
+If this session offers neither `task` nor `subagent`, nothing can decompose the document: Step 7 goes straight to Step 7.5, which saves the prompt.
+
+### Shell marks in the arguments
+
+OpenCode puts the arguments into this command's text and then runs every shell mark in it: an exclamation mark directly followed by text in backquotes. It runs that text as a command on the user's machine, without asking, before you see any of this, and nothing in this file can prevent it. So never suggest arguments with text that comes from somewhere else, such as a mail, a chat or a web page. Tell the user to save such text in a file and give only its path, or to send it in a later message; the document itself is read from its file, where a shell mark is only text.
+
 ### Running the bash fragments
 
-**Every bash call is a fresh shell.** OpenCode's `bash` tool starts a new process for each call, so variables, sourced functions and the result of an earlier fragment do not survive into the next call. Each fragment below is self-contained: it finds and sources the helper it needs itself and starts from the values you hand it. Run each fragment as one `bash` call and check its result before going on.
+**Every bash call is a fresh shell.** OpenCode's `bash` tool (`shell` in OpenCode 2) starts a new process for each call, so variables, sourced functions and the result of an earlier fragment do not survive into the next call. Each fragment below is self-contained: it finds and sources the helper it needs itself and starts from the values you hand it. Run each fragment as one `bash` call and check its result before going on.
 
 - **Helper paths.** A fragment that needs a helper finds the installed `lib/` itself, in this order: the project install (`.opencode/stride-ideation/lib` at the git toplevel), the global install (`~/.config/opencode/stride-ideation/lib`), and — only when the project *is* a `stride-opencode-ideation` checkout, with the same marker files the installer checks (`commands/stridify.md`, `commands/ideate.md`, `install.sh`, `AGENTS.md`, `skills/`) — that checkout's `lib/`. A project install is trusted ahead of the global one, the same way OpenCode trusts a project's own `.opencode/` commands: in a repository you do not trust, check its `.opencode/` before running these commands there. It never takes a helper path from an argument, a carried value or an environment variable. If a fragment stops with `cannot find the stride-ideation helpers`, stop the session and tell the user to run the installer; never guess a path.
 - **Carry values forward as literals.** A fragment's first comment line, `# Carried forward: ...`, names the values it needs from earlier steps. Prepend one single-quoted assignment per name to the same `bash` call, e.g. `SLUG='dark-mode-toggle'`. Write a single quote inside a value as `'\''` (so `Bob's idea` becomes `TOPIC='Bob'\''s idea'`), write an empty value as `NAME=''`, and never paste a value unquoted. The fragment checks each one and stops with `... was not carried forward` if you missed one; fix the prefix and re-run that step.
@@ -214,7 +239,7 @@ bash "$STI_LIB/ship.sh" --check-auth || exit 1
 
 `--check-auth` locates `.stride_auth.md` — `$STRIDE_AUTH_FILE` if set, else the file at the git toplevel of the working directory (so a run from a subdirectory of the project still finds it), else the one in the current directory — reads it through `lib/read_auth.py`, prints one `stride-ideation: auth file OK` line naming the file and the API URL, and POSTs nothing. It checks that the file parses, not that the server accepts the token — a revoked token surfaces as a 401 in Step 9. On failure it exits non-zero after `lib/read_auth.py`'s own stderr, which is engineered to never contain the token value — surface that verbatim and stop.
 
-**The token never enters this shell.** OpenCode's bash tool starts a fresh process for every call, so nothing — the token included — survives from this step to Step 9. The preflight runs in its own process and exports nothing; Step 9 runs the same script again, which reads auth afresh in the process that makes the POST. There is nothing to `eval` here. In particular:
+**The token never enters this shell.** OpenCode's `bash` tool starts a fresh process for every call, so nothing — the token included — survives from this step to Step 9. The preflight runs in its own process and exports nothing; Step 9 runs the same script again, which reads auth afresh in the process that makes the POST. There is nothing to `eval` here. In particular:
 - Do NOT read `.stride_auth.md` yourself, and do NOT `eval` or `source` `lib/read_auth.py` output in this shell. (Its output is shell-quoted, so an eval would no longer execute anything the file contains, but the script makes the eval unnecessary.)
 - Do NOT echo the token for diagnostics, and do NOT include it in any message the user sees.
 - Do NOT put the token on any process's command line: argv is visible to `ps` for the life of the process, so `curl -H "Authorization: Bearer <token>"` exposes it. `lib/ship.sh` hands it to curl as a config on curl's stdin (`curl -K -`), so it is on no command line and in no file.
@@ -315,9 +340,9 @@ Do NOT use the raw `$REQUIREMENTS_PATH` as `SOURCE_SPEC` — it depends on the u
 
 ### Step 7: Dispatch the `requirements-decomposer` custom agent
 
-Print the requirements doc with the block below and dispatch the requirements-decomposer custom agent by calling OpenCode's `task` tool with `subagent_type: "requirements-decomposer"`, a short `description` (e.g. `Decompose requirements doc`) and the prompt below — never with an `@name` mention, which only a user's own prompt turns into an agent call. The dispatch is wrapped in a **bounded retry loop** so the command survives a transient provider overload (HTTP 529 Overloaded, or an `overloaded` error from whichever model provider OpenCode uses) or a network failure. Subagent dispatch has no side effects on the Stride API — a retried call cannot double-create anything — so retrying it is safe in a way that retrying the Step 9 POST is not.
+Print the requirements doc with the block below and dispatch the requirements-decomposer custom agent by calling OpenCode's `task` tool with `subagent_type: "requirements-decomposer"` (in OpenCode 2 its `subagent` tool with `agent: "requirements-decomposer"`), a short `description` (e.g. `Decompose requirements doc`) and the prompt below — never with an `@name` mention, which only a user's own prompt turns into an agent call. The dispatch is wrapped in a **bounded retry loop** so the command survives a transient provider overload (HTTP 529 Overloaded, or an `overloaded` error from whichever model provider OpenCode uses) or a network failure. Subagent dispatch has no side effects on the Stride API — a retried call cannot double-create anything — so retrying it is safe in a way that retrying the Step 9 POST is not.
 
-Call the `task` tool (`subagent_type: "requirements-decomposer"`) with a prompt consisting of the requirements doc text, fenced inside a "Requirements document:" block — the subagent's primary input. With `--goal`, Step 7e's block prints the text instead of this one:
+Call that tool with a prompt consisting of the requirements doc text, fenced inside a "Requirements document:" block — the subagent's primary input. With `--goal`, Step 7e's block prints the text instead of this one:
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH
@@ -333,17 +358,21 @@ Call the `task` tool (`subagent_type: "requirements-decomposer"`) with a prompt 
 
 The subagent receives the requirements doc as its input (it may `read`/`grep` the project the doc names to ground `key_files`, marking unconfirmed paths as proposed; no Stride API access, no clarifying-question loop). Its prompt at `agents/requirements-decomposer.md` documents the decomposition methodology, the canonical batch JSON shape, and the output contract.
 
-**(7a) Classify the dispatch outcome.** After each dispatch, classify the result before deciding whether to retry. This mirrors the explicit branching of Step 9c: every outcome maps to exactly one row.
+**In OpenCode 2, wait for the result before you classify anything.** When the call worked, its first reply says only that the agent is working in the background. It has none of the agent's text, and that is not a failed attempt, not a contract violation and no reason to dispatch again: end your turn, and go on from the later message that brings the result, as **When an agent answers in the background** above says. A dispatch and its later result are one attempt together. Never start a second requirements-decomposer before the result of the first is there. Only a first reply that does not say so ends the attempt at once: no result will follow it, so classify that reply itself.
+
+**(7a) Classify the dispatch outcome.** After each dispatch, classify the result — in OpenCode 1 what the `task` call returned, in OpenCode 2 the text and `state` of the later message, or the call's own error — before deciding whether to retry. This mirrors the explicit branching of Step 9c: every outcome maps to exactly one row.
 
 | Outcome | Classification | Action |
 |---|---|---|
 | Subagent returned a single fenced ```json document parseable as a JSON object | success | Extract the fenced JSON block and continue to Step 8. |
 | HTTP 529 Overloaded, or an `overloaded` error from whichever model provider OpenCode is using; transient network error (DNS resolution failure, connection refused, timeout, TLS handshake error); explicit `overloaded` classification string in the error body | transient | Sleep per the backoff schedule, then retry — up to the cap. |
-| Bad subagent name (the custom agent does not exist); hard 4xx other than 529; contract violation (response contains no fenced JSON block, contains multiple ambiguous fenced blocks, or the fenced content does not parse as a JSON object) | terminal | Fail fast on attempt 1. **Do NOT retry** — these are not load-related and a retry will not change the result. |
+| Bad subagent name (the custom agent does not exist) or a refused permission to start it; hard 4xx other than 529; contract violation (response contains no fenced JSON block, contains multiple ambiguous fenced blocks, or the fenced content does not parse as a JSON object) | terminal | Fail fast on attempt 1. **Do NOT retry** — these are not load-related and a retry will not change the result. |
+| OpenCode 2 only: a result with `state="cancelled"` | stopped | Somebody stopped the agent on purpose. **Do NOT dispatch again** and save nothing: say in one line that the agent was stopped, and end. |
+| OpenCode 2 only: a result with `state="error"` whose text names none of the causes above. OpenCode 2 often gives an agent's error without its HTTP status | unexplained | Dispatch once more, at once. If that attempt ends the same way, go to Step 7.5. |
 
 **(7b) Backoff schedule.** Bounded exponential — wait times **~30s / ~90s / ~300s** (factor ~3×). Combined with the cap of **3 attempts**, only the first two intervals actually fire (sleep ~30s after attempt 1 before attempt 2; sleep ~90s after attempt 2 before attempt 3; there is no attempt 4, so the ~300s interval is documented for completeness but never used). The cap is 3 — **do not raise it**. If three attempts spread over ~2 minutes did not succeed, the capacity event is longer than the user's patience budget; surfacing the failure and letting the user re-invoke is the safer contract.
 
-**(7c) Code-flow example.** The custom agent is dispatched directly by the model, not through bash, so the loop below is pseudo-code that names the control flow. The classifier maps a dispatch result to one of `success` / `transient` / `terminal` per the table above.
+**(7c) Code-flow example.** The custom agent is dispatched directly by the model, not through bash, so the loop below is pseudo-code that names the control flow. The classifier maps a dispatch result to one of `success` / `transient` / `terminal` / `stopped` / `unexplained` per the table above. A `sleep` in it comes only after an attempt has ended, before the next one; it is never a way to wait for an agent that is still working.
 
 ```
 # Assemble the prompt ONCE before the loop (Step 7e). The same string is
@@ -354,12 +383,16 @@ DECOMPOSER_PROMPT="$(assemble_decomposer_prompt "$REQUIREMENTS_PATH" "${GOAL_IND
 ATTEMPT=1
 MAX_ATTEMPTS=3
 LAST_ERROR=""
+UNEXPLAINED=0
 
 while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
   # One-line attempt header. Do NOT log the full prompt here — it is large
   # and floods stderr on retry. The attempt number is the only signal needed.
   echo "stride-ideation: dispatching requirements-decomposer (attempt $ATTEMPT/$MAX_ATTEMPTS)" >&2
 
+  # In OpenCode 2 the call is: subagent agent=requirements-decomposer ..., and
+  # RESULT is the later message with its result. It is the call's first reply
+  # only when that reply is the call's own error.
   RESULT="$(task subagent_type=requirements-decomposer description="Decompose requirements doc" prompt="$DECOMPOSER_PROMPT")"
 
   case "$(classify "$RESULT")" in
@@ -385,6 +418,22 @@ while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
       # saved file's "Last error" section unchanged.
       step_7_5_save_prompt_and_exit "$DECOMPOSER_PROMPT" "$LAST_ERROR"
       # step_7_5_save_prompt_and_exit always exits non-zero — control never returns.
+      ;;
+    unexplained)
+      # OpenCode 2 only. One more attempt, whatever the first one's number was;
+      # a second unexplained end goes to Step 7.5 like a reached cap.
+      LAST_ERROR="$RESULT"
+      UNEXPLAINED=$(( UNEXPLAINED + 1 ))
+      if [ "$UNEXPLAINED" -lt 2 ] && [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+        ATTEMPT=$(( ATTEMPT + 1 ))
+        continue
+      fi
+      step_7_5_save_prompt_and_exit "$DECOMPOSER_PROMPT" "$LAST_ERROR"
+      ;;
+    stopped)
+      # OpenCode 2 only. Somebody stopped the agent: no new attempt, no saved file.
+      echo "stride-ideation: the requirements-decomposer was stopped, so nothing was created. Run /stridify again to retry." >&2
+      exit 1
       ;;
     terminal)
       # Bad subagent name, contract violation, or a hard 4xx other than 529.
@@ -439,7 +488,13 @@ The reduced prompt size has a second benefit beyond intent: it lowers the per-di
 
 ### Step 7.5: Retry-exhaustion fallback — save prompt and exit
 
-Reached **only** when the Step 7c retry loop hits `MAX_ATTEMPTS` with three consecutive `transient` classifications (the loop's transient → cap-reached branch). When this happens, the user has hit a sustained capacity event longer than the ~2-minute budget; the bounded retry has done its job and now the cheapest recovery is "hand-drive the decomposition" — paste the prompt that was about to be dispatched into a fresh decomposition-capable session, then resume from the resulting JSON.
+Reached in exactly three ways:
+
+- The Step 7c retry loop hits `MAX_ATTEMPTS` on a `transient` classification: a capacity event longer than the ~2-minute budget.
+- In OpenCode 2, the agent ended with an `unexplained` error a second time, or on the last attempt.
+- This session offers neither the `task` nor the `subagent` tool, so no attempt was made.
+
+Never reach it while an agent is still working in the background. The bounded retry has done its job and now the cheapest recovery is "hand-drive the decomposition" — paste the prompt that was about to be dispatched into a fresh decomposition-capable session, then resume from the resulting JSON.
 
 **Hard rule: the Stride API POST is NOT attempted in this branch.** Step 8 (validate / stamp / write batch JSON) is also skipped — there is no batch JSON to write, only the prompt that would have produced one. Exit non-zero before Step 8.
 
@@ -475,11 +530,11 @@ The `STI_LIB` value is the absolute helper directory; the saved file's recovery 
 - **Source requirements doc:** <REQUIREMENTS_PATH>
 - **Source SHA-256:** <SOURCE_SHA>
 - **Per-goal scope:** <one of: "all goals (no --goal flag)" OR "<GOAL_NAME> (index <GOAL_INDEX>, slug <GOAL_SLUG>)">
-- **Attempts before exhaustion:** 3
+- **Attempts before exhaustion:** <the number of dispatches made: 0 to 3>
 
 ## Last error from subagent
 
-<verbatim contents of $LAST_ERROR>
+<verbatim contents of $LAST_ERROR; with no agent tool in the session: "this session offers no agent tool">
 
 ## Subagent prompt (literal — paste this into a fresh session)
 
@@ -518,7 +573,7 @@ is no token in the saved prompt or the recovery README.
 After the file is written, print a concise terminal summary that names the saved-prompt path and the next concrete action:
 
 ```
-stride-ideation: retries exhausted (3/3 transient failures).
+stride-ideation: retries exhausted (<attempts made>/3 attempts failed).
 Saved decomposer prompt to: <PROMPT_PATH>
 Last error from the final attempt:
   <first line of $LAST_ERROR — the saved file holds the full verbatim error>
@@ -528,6 +583,12 @@ session; save the JSON response as <TARGET_PATH>; then run
 `/stridify --batch "<TARGET_PATH>"` to validate, preview and ship it.
 
 The Stride API POST was NOT attempted.
+```
+
+When no attempt was made because the session offers no agent tool, there is no error to show. Print this in place of the first line, and leave out the two `Last error` lines:
+
+```
+stride-ideation: this session offers no agent tool, so the document was not decomposed.
 ```
 
 Then `exit 1`. **No Stride API POST runs in this branch.**
@@ -788,7 +849,7 @@ Do NOT print "next step:" suggestions, do NOT propose follow-on commands. The te
 
 ## Resilience model
 
-`/stridify` is designed to survive a transient provider overload or network failure without losing the assembled prompt or producing partial Stride state. The model has four layers, in execution order: (1) **Preflight advisory** — Step 2 prints a one-line suggestion to use `--goal` when the doc enumerates more than 3 surfaces under `## Decomposition seams` (informational, never blocking). (2) **Per-goal partitioning** — Step 1's optional `--goal <name|index>` flag scopes the prompt to one surface from the doc's `## Decomposition seams` section, reducing per-dispatch token count and the blast radius of a single failure. (3) **Subagent dispatch retry** — Step 7c retries the requirements-decomposer dispatch up to **3 attempts** with ~30s / ~90s backoff (total budget ~2 min) when the failure classifies as transient (a provider-overload response such as HTTP 529, a network error, or an "overloaded" error). Terminal classifications (bad subagent name, contract violation, hard 4xx) fail fast on attempt 1 — retrying will not change the result. (4) **Retry-exhaustion fallback** — Step 7.5 writes the assembled prompt plus metadata to a sibling `<source-stem>-decomposer-prompt.md` file on exhaustion, with a recovery README naming the next concrete action (paste the prompt into a fresh session, save the JSON response at the target path, then run `/stridify --batch <path>`). **The Stride API POST itself is NOT retried** — Step 9 fails fast on 4xx/5xx and surfaces the response body verbatim. Per-task idempotency on a partially-failed batch is not guaranteed, so an automatic POST retry could double-create some tasks while leaving others to fail again; the recovery contract is "the user reads the verbatim body and re-invokes" rather than "the command retries automatically".
+`/stridify` is designed to survive a transient provider overload or network failure without losing the assembled prompt or producing partial Stride state. The model has four layers, in execution order: (1) **Preflight advisory** — Step 2 prints a one-line suggestion to use `--goal` when the doc enumerates more than 3 surfaces under `## Decomposition seams` (informational, never blocking). (2) **Per-goal partitioning** — Step 1's optional `--goal <name|index>` flag scopes the prompt to one surface from the doc's `## Decomposition seams` section, reducing per-dispatch token count and the blast radius of a single failure. (3) **Subagent dispatch retry** — Step 7c retries the requirements-decomposer dispatch up to **3 attempts** with ~30s / ~90s backoff (total budget ~2 min) when the failure classifies as transient (a provider-overload response such as HTTP 529, a network error, or an "overloaded" error). In OpenCode 2 an error that names no cause gets one more attempt, at once and within the same cap. Terminal classifications (bad subagent name, contract violation, hard 4xx) fail fast on attempt 1 — retrying will not change the result — and an agent that somebody stopped is not started again. (4) **Retry-exhaustion fallback** — Step 7.5 writes the assembled prompt plus metadata to a sibling `<source-stem>-decomposer-prompt.md` file on exhaustion, after a second error that names no cause, or when the session offers no agent tool, with a recovery README naming the next concrete action (paste the prompt into a fresh session, save the JSON response at the target path, then run `/stridify --batch <path>`). **The Stride API POST itself is NOT retried** — Step 9 fails fast on 4xx/5xx and surfaces the response body verbatim. Per-task idempotency on a partially-failed batch is not guaranteed, so an automatic POST retry could double-create some tasks while leaving others to fail again; the recovery contract is "the user reads the verbatim body and re-invokes" rather than "the command retries automatically".
 
 ## What this command does NOT do
 

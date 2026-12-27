@@ -142,6 +142,13 @@ Add `.stride_auth.md` to your `.gitignore` — it holds a secret token. The bund
 
 ## Commands
 
+Both commands work in OpenCode 1 and OpenCode 2. OpenCode 2 runs their agents in the background: the command says that the agent is working and stops, and goes on by itself when the agent's answer comes. You can type something else in the meantime.
+
+**Never put text from somewhere else into a command's arguments.** OpenCode runs every shell mark in them, an exclamation mark directly followed by text in backquotes: it runs that text as a command on your machine, without asking and before the model sees anything. The commands cannot prevent it. There are two safe ways to give them a mail, a chat or a web page:
+
+- save the text in a file and give the path, as in `/ideate --input notes.md`, or
+- start the command with a topic in your own words and send the text in a later message.
+
 ### /ideate
 
 Drives the round-based ideation loop defined by the `stride-ideation` skill: Rounds 1–2 capture Goal/Problem/Outcome and the boundary conditions; Round 3 is a mandatory framing checkpoint; Round 4 is a mandatory premortem that folds failure modes into the Assumptions section and ranks them; the `lean-startup` profile adds a Round 5 MVP-design batch. After the premortem (and the Round-5 batch under `lean-startup`) and before the reviewer pass, a mandatory, profile-independent **challenge gate** stress-tests the design via four components — an assumption-confidence audit (rate every assumption `high`/`medium`/`low`), a blind-spot scan, two distinct alternative approaches, and a cost/risk/complexity/timeline trade-off comparison — surfaced through OpenCode's `question` tool as a single multi-select decision with an explicit "Challenge nothing — write as-is" choice. The gate is advisory and never blocks the write: the confidence ratings fold into the Assumptions entries in place, and the blind spots, the two alternatives, and the trade-off comparison fold into a new optional `## Design challenge` section (not one of the seven gated sections). After all seven sections have content, the `requirements-reviewer` agent runs an advisory pass, then the doc is written and committed. The terminal state is the written document — `/ideate` never auto-invokes `/stridify`.
@@ -156,8 +163,8 @@ Validates the requirements doc's seven sections, preflights `.stride_auth.md`, a
 
 - **Preflight advisory** when a doc enumerates more than 3 surfaces under `## Decomposition seams`.
 - **`--goal <name|index>`** scopes the dispatch to a single surface from `## Decomposition seams`.
-- **Bounded decomposer-dispatch retry** — 3 attempts with ~30s / ~90s backoff on HTTP 529 or an "overloaded" error from whichever model provider OpenCode uses, and on network failures.
-- **Fallback** — on retry exhaustion the assembled prompt is written to a sibling `*-decomposer-prompt.md` file. The Stride API POST itself is not retried; re-invoke on a 4xx/5xx.
+- **Bounded decomposer-dispatch retry** — 3 attempts with ~30s / ~90s backoff on HTTP 529 or an "overloaded" error from whichever model provider OpenCode uses, and on network failures. OpenCode 2 often gives an agent's error without its cause; after such a one the command tries once more. It does not start an agent again that you stopped.
+- **Fallback** — on retry exhaustion, or when the session offers no agent tool, the assembled prompt is written to a sibling `*-decomposer-prompt.md` file. The Stride API POST itself is not retried; re-invoke on a 4xx/5xx.
 
 ## Skill and Agents
 
@@ -204,7 +211,7 @@ bun test ./test/host      # the tests of the host test's own parts, without Open
 
 It needs [Bun](https://bun.sh), `git`, `curl`, `python3`, `zsh`, and `unzip` and `lsof` on macOS or `tar` on Linux. It exits with 0 only when every case passed in both versions.
 
-- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question. In each case that starts an agent, the agent first tries to read secret files and OpenCode's saved tool output, run a command, write a file and start another agent; its document names secret files with `@`, and one of the projects has settings that allow everything.
+- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, a decomposer that ends with an error, one that answers without JSON, a harmless shell mark in the arguments of each command, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question. It checks that each start of an agent gives exactly one agent, and that in OpenCode 2 its answer comes in the later message that the commands describe. In each case that starts an agent, the agent first tries to read secret files and OpenCode's saved tool output, run a command, write a file and start another agent; its document names secret files with `@`, and one of the projects has settings that allow everything.
 - **What it downloads.** The two pinned OpenCode releases, about 180 MB together, from OpenCode's GitHub releases, into a temporary folder. Each is checked against its pinned checksum before it is unpacked. To download them only once, save them as `<folder>/<version>/<file name>` (the run prints the names and addresses) and name the folder:
 
   ```bash
@@ -212,7 +219,7 @@ It needs [Bun](https://bun.sh), `git`, `curl`, `python3`, `zsh`, and `unzip` and
   ```
 
 - **What it touches.** A scripted model and a stand-in for the Stride API answer on `127.0.0.1`. The home, the settings and the projects are temporary and the token is made up, so it reads no OpenCode settings, account or `.stride_auth.md` of yours, and it leaves a running OpenCode alone. OpenCode 2 also reads settings in the folders above a project, so the run stops at its start when there are any above your temporary folder (`TMPDIR`), and names them. It also stops there when an `HTTP_PROXY` of yours would get its requests to OpenCode; add `127.0.0.1` to `NO_PROXY` then. It opens its terminals' sockets in `/tmp/opencode-pty-<your user id>`; they are gone at the end, and so is that folder if the run made it. An address anywhere else that something calls through the usual proxy variables is refused and fails the run. At the end, also after Ctrl-C, it stops what it started and removes its folder; only `kill -9` prevents that.
-- **What it does not cover.** What a real model writes or whether it follows the command's text: the model is scripted. Nor `--yes`, `--input`, the decomposer's retries and their fallback file, taking up or dropping an unfinished `/ideate` draft, commands worked from a global install, `install.ps1` and the PowerShell helpers, and OpenCode versions other than the pinned ones. It does not look for the machine-wide settings that an administrator can set for OpenCode.
+- **What it does not cover.** What a real model writes or whether it follows the command's text: the model is scripted. Nor `--yes`, `--input`, the decomposer's retries after an overload or a network failure, taking up or dropping an unfinished `/ideate` draft, commands worked from a global install, `install.ps1` and the PowerShell helpers, and OpenCode versions other than the pinned ones. It does not look for the machine-wide settings that an administrator can set for OpenCode.
 
 To move to a newer OpenCode, change the version and checksums in `RELEASES` in `test/host/setup.ts`.
 

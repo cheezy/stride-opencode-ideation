@@ -17,12 +17,16 @@
 #   3. Runs every fragment in a brand-new shell with nounset on and only the
 #      literal values it is handed, chaining the "carry:" lines it prints,
 #      in a scratch git repo with the helpers installed project-locally.
-#   4. Checks the resolver: project install before global, global alone, a
+#   4. Checks the text for OpenCode 1 and OpenCode 2: both versions' tool
+#      names, how a background answer, a failed call and a stopped agent are
+#      handled, and the warning about shell marks. Planted copies prove that
+#      each rule fires.
+#   5. Checks the resolver: project install before global, global alone, a
 #      stride-opencode-ideation checkout, and a refusal (that sources nothing)
 #      for a user's project that merely has its own lib/filename.sh.
 #
 # A PowerShell mirror of the lint lives at lib/test-command-templates.ps1. The
-# zsh rules are only here: the PowerShell commands never run in zsh.
+# zsh rules and the text rules of point 4 are only here.
 #
 # Run:
 #   ./lib/test-command-templates.sh
@@ -410,6 +414,168 @@ if [ -n "$STI_ZSH" ]; then
 else
   printf 'SKIP  zsh is not installed, so the list of special names was not compared with it\n'
 fi
+
+# --- what the text tells the model and the person ----------------------------
+
+cat > "$TMP/words.py" <<'PY'
+'''Lint what the shipped text says about OpenCode's tools. Prints one line per violation.
+
+Usage: words.py <command|skill|agents|readme> <file>
+'''
+import re
+import sys
+
+NOTE = '### Tool names in OpenCode 1 and OpenCode 2'
+# OpenCode 1's name for a tool, and the name in OpenCode 2 that must be near it.
+NAMES = [
+    (re.compile(r'`bash`'), re.compile(r'`shell`'), 'bash', 'shell'),
+    (re.compile(r'`task`|\btask tool\b|subagent_type'), re.compile(r'`subagent`'), 'task', 'subagent'),
+]
+DISPATCH = re.compile(r'`subagent_type: "([a-z-]+)"`')
+LIVE_MARK = re.compile(r'!`')
+
+
+def sections(lines):
+    out, start, fence = [], 0, None
+    for n, line in enumerate(lines + ['# end']):
+        mark = re.match(r'\s*(`{3,})', line)
+        if mark and fence is None:
+            fence = mark.group(1)
+        elif mark and line.strip() == fence:
+            fence = None
+        elif fence is None and re.match(r'#{1,6} ', line) and n:
+            out.append((start, lines[start:n]))
+            start = n
+    return out
+
+
+def lint(kind, text):
+    lines, out = text.split('\n'), []
+    say = lambda n, why: out.append(f'{n + 1}: {why}: {lines[n].strip()[:120]}')
+    for n, line in enumerate(lines):
+        if re.search(r'\$\{?[0-9]', line):
+            say(n, 'dollar-digit sequence')
+        if LIVE_MARK.search(line):
+            say(n, 'a shell mark that OpenCode would run')
+    if kind != 'readme':
+        note = lines.index(NOTE) if NOTE in lines else len(lines)
+        end = next((n for n in range(note + 1, len(lines)) if lines[n].startswith('#')), len(lines))
+        table = [line for line in lines[note:end] if line.startswith('|')]
+        for old, new, v1, v2 in NAMES:
+            if kind == 'command' and not any(old.search(row) and new.search(row) for row in table):
+                out.append(f'the note at its top does not give both names of {v1}')
+            if not old.search(text) or not new.search(text):
+                out.append(f'does not name both {v1} and {v2}')
+            for n, line in enumerate(lines[:note]):
+                if old.search(line) and not new.search(line):
+                    say(n, f'names {v1} without {v2}, and no note is above it')
+    starts = 0
+    for start, body in sections(lines) if kind in ('command', 'skill') else []:
+        for n, line in enumerate(body, start):
+            for agent in DISPATCH.findall(line):
+                starts += 1
+                if not ('`task` tool' in line and '`subagent` tool' in line and f'`agent: "{agent}"`' in line):
+                    say(n, f'starts {agent} without both tools and both fields')
+                said = '\n'.join(body).lower()
+                for need in ('working in the background', 'end your turn', 'later message'):
+                    if need not in said:
+                        say(n, f'starts {agent} and does not say "{need}"')
+    if kind in ('command', 'skill') and not starts:
+        out.append('starts no agent')
+    if kind == 'command':
+        for need in ('Do not sleep, poll', 'not a failure', 'go on waiting', 'offers neither `task` nor `subagent`',
+                     'somebody stopped the agent: do not start it again'):
+            if need not in text:
+                out.append(f'does not say "{need}"')
+    if kind in ('command', 'skill') and not ('is the call\'s own error' in text and 'so do not wait for one' in text):
+        out.append('does not say that a failed call has no later message')
+    if kind != 'skill':
+        warning = [line for _, body in sections(lines) for line in ['\n'.join(body)] if 'exclamation mark directly followed by text in backquotes' in line]
+        for need in ('without asking', 'before', 'in a file and give', 'later message', 'mail'):
+            if not any(need in body for body in warning):
+                out.append(f'its warning about shell marks does not hold "{need}"')
+    return out
+
+
+def lint_retry(text):
+    '''The rules of /stridify's retry step and of its fallback.'''
+    out = []
+    step = text[text.index('\n### Step 7: '):text.index('\n### Step 7.5')]
+    for need in (
+        'that is not a failed attempt',
+        'A dispatch and its later result are one attempt together',
+        'Never start a second requirements-decomposer before the result of the first is there',
+        'it is never a way to wait for an agent that is still working',
+        'Only a first reply that does not say so ends the attempt at once',
+        'with `state="cancelled"` | stopped | Somebody stopped the agent on purpose. **Do NOT dispatch again**',
+        'with `state="error"` whose text names none of the causes above',
+        '| unexplained | Dispatch once more, at once. If that attempt ends the same way, go to Step 7.5. |',
+    ):
+        if need not in step:
+            out.append(f'the retry step does not say "{need}"')
+    if 'Never reach it while an agent is still working' not in text[text.index('\n### Step 7.5'):]:
+        out.append('the fallback may run while an agent is working')
+    return out
+
+
+kind, path = sys.argv[1:]
+text = open(path, encoding='utf-8').read()
+violations = lint(kind, text) + (lint_retry(text) if '\n### Step 7.5' in text else [])
+print('\n'.join(violations))
+sys.exit(1 if violations else 0)
+PY
+
+printf '\nThe text works for OpenCode 1 and OpenCode 2\n'
+SKILL="$BUNDLE/skills/stride-ideation/SKILL.md"
+words_ok() { # words_ok <kind> <file> <label>
+  local out
+  if out="$(python3 "$TMP/words.py" "$1" "$2" 2>&1)"; then ok "$3"; else no "$3" "$(printf '%s' "$out" | head -n 6 | tr '\n' ' ')"; fi
+}
+words_ok command "$BUNDLE/commands/ideate.md" "text: /ideate gives both tool names, waits for a background answer and warns about shell marks"
+words_ok command "$BUNDLE/commands/stridify.md" "text: /stridify does too, and a first reply without the agent's text is not a failed attempt"
+words_ok skill "$SKILL" "text: the skill gives both tool names and waits for a background answer"
+words_ok agents "$BUNDLE/AGENTS.md" "text: AGENTS.md gives both tool names and warns about shell marks"
+words_ok readme "$BUNDLE/README.md" "text: the README warns about shell marks and gives the two safe ways"
+
+words_catch() { # words_catch <kind> <file> <text> <its replacement> <needle> — a copy with every <text> replaced must be refused
+  local copy="$TMP/words-copy.md" out label="text: refuses ${2##*/} with [$3] changed to [$4]"
+  if ! python3 -c 'import sys
+src, dst, old, new = sys.argv[1:]
+text = open(src, encoding="utf-8").read()
+if old not in text: sys.exit(1)
+open(dst, "w", encoding="utf-8").write(text.replace(old, new))' "$2" "$copy" "$3" "$4"; then no "$label" "the file does not hold that text"; return; fi
+  out="$(python3 "$TMP/words.py" "$1" "$copy" 2>&1)"
+  if [ $? -ne 0 ] && printf '%s' "$out" | grep -qF -- "$5"; then ok "$label"; else no "$label" "it said: $out"; fi
+}
+while IFS='@' read -r kind file old new needle; do
+  words_catch "$kind" "$BUNDLE/$file" "$old" "$new" "$needle"
+done <<'PLANTS'
+command@commands/ideate.md@| `bash` | `shell` |@| `bash` | `bash` |@does not give both names of bash
+command@commands/stridify.md@`subagent`, with the agent's name@`task`, with the agent's name@does not give both names of task
+command@commands/ideate.md@### Tool names in OpenCode 1 and OpenCode 2@### Tools@no note is above it
+skill@skills/stride-ideation/SKILL.md@(`shell` in OpenCode 2)@@names bash without shell
+skill@skills/stride-ideation/SKILL.md@`subagent` tool with@`task` tool with@without both tools and both fields
+command@commands/stridify.md@`agent: "requirements-decomposer"`@that name@without both tools and both fields
+command@commands/ideate.md@end your turn and go on@go on@does not say "end your turn"
+skill@skills/stride-ideation/SKILL.md@working in the background@done@does not say "working in the background"
+command@commands/ideate.md@Do not sleep, poll@Sleep, poll@does not say "Do not sleep, poll"
+command@commands/ideate.md@offers neither `task` nor `subagent`@is old@offers neither
+command@commands/stridify.md@that is not a failed attempt@that is a failed attempt@not a failed attempt
+command@commands/stridify.md@Never start a second requirements-decomposer@Start a second requirements-decomposer@Never start a second
+command@commands/stridify.md@Only a first reply that does not say so@A first reply@Only a first reply
+command@commands/stridify.md@**Do NOT dispatch again**@Dispatch again@stopped
+command@commands/stridify.md@a result with `state="error"` whose text@a result whose text@names none of the causes
+command@commands/ideate.md@do not start it again@start it again@somebody stopped the agent
+command@commands/ideate.md@so do not wait for one@so wait@a failed call has no later message
+skill@skills/stride-ideation/SKILL.md@is the call's own error@is odd@a failed call has no later message
+command@commands/ideate.md@in a file and give@somewhere and give@does not hold "in a file and give"
+command@commands/stridify.md@in a file and give@somewhere and give@does not hold "in a file and give"
+command@commands/stridify.md@Never reach it while@Reach it while@while an agent is working
+command@commands/stridify.md@an exclamation mark directly followed by@a mark and@its warning about shell marks
+readme@README.md@in a later message@soon@does not hold "later message"
+agents@AGENTS.md@without asking. Never@Never@does not hold "without asking"
+readme@README.md@as in `/ideate --input notes.md`@as in !`cat notes.md`@a shell mark that OpenCode would run
+PLANTS
 
 # --- agent prompts: every json example parses ----------------------------------
 

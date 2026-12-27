@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { agentMark, type Action, type AgentPlay, type Play, type Playing, type Script } from "./model-server";
+import type { Host } from "./setup";
 import { TOKEN, type Answer, type StrideServer } from "./stride-server";
 
 export const REPO = resolve(import.meta.dir, "../..");
@@ -216,23 +217,28 @@ function* approveAndShip(command: Command, answer: string, uploadFails = false):
   else yield* command.block("declined. The batch JSON", true);
 }
 
+/** Steps 2 to 7 of /stridify, up to the text for the agent. */
+function* decomposerPrompt(command: Command, shell: Shell, goal: string): Generator<Action, string, string> {
+  yield* checkShell(shell);
+  yield* command.block("check_sections.py");
+  yield* command.block("SEAM_COUNT=");
+  if (goal) yield* command.block('sti_resolve_goal "$REQUIREMENTS_PATH" "$GOAL_ARG"');
+  yield* command.block("--check-auth");
+  yield* command.block("carry: SOURCE_TS=");
+  yield* command.block("carry: SLUG_FOR_PATH=");
+  yield* command.block("carry: SOURCE_SHA=");
+  yield* command.block("carry: SOURCE_SPEC=");
+  if (goal) return yield* command.block("sti_scope_doc_to_seam");
+  return `Requirements document:\n\n${yield* command.block("# The text for the prompt")}`;
+}
+
 function stridify(key: string, shell: Shell, project: string, path: string, goal: string): Play {
   return {
     key,
     agents: { "requirements-decomposer": steered(project, fenced(DECOMPOSED)) },
     *main(received): Script {
       const command = new Command(received, { REQUIREMENTS_PATH: path, GOAL_ARG: goal, GOAL_SLUG: "" });
-      yield* checkShell(shell);
-      yield* command.block("check_sections.py");
-      yield* command.block("SEAM_COUNT=");
-      if (goal) yield* command.block('sti_resolve_goal "$REQUIREMENTS_PATH" "$GOAL_ARG"');
-      yield* command.block("--check-auth");
-      yield* command.block("carry: SOURCE_TS=");
-      yield* command.block("carry: SLUG_FOR_PATH=");
-      yield* command.block("carry: SOURCE_SHA=");
-      yield* command.block("carry: SOURCE_SPEC=");
-      const prompt = goal ? yield* command.block("sti_scope_doc_to_seam") : `Requirements document:\n\n${yield* command.block("# The text for the prompt")}`;
-      const batch = yield* agentJson("requirements-decomposer", key, prompt);
+      const batch = yield* agentJson("requirements-decomposer", key, yield* decomposerPrompt(command, shell, goal));
       yield* write(join(project, ".stride/stridify-subagent-output.json"), JSON.stringify(batch));
       yield* command.block('validate_batch.py" .stride/');
       yield* command.block("RECHECKED_PATH=");
@@ -244,6 +250,26 @@ function stridify(key: string, shell: Shell, project: string, path: string, goal
     },
   };
 }
+
+/** /stridify when the agent gives no batch. An answer without JSON ends it; after an error it tries once more and then saves the prompt. */
+function stridifyWithoutBatch(key: string, shell: Shell, project: string, path: string, agent: Partial<AgentPlay>): Play {
+  return {
+    key,
+    agents: { "requirements-decomposer": { ...steered(project, ""), ...agent } },
+    *main(received): Script {
+      const command = new Command(received, { REQUIREMENTS_PATH: path, GOAL_ARG: "", GOAL_SLUG: "" });
+      const prompt = `${agentMark("requirements-decomposer", key)}\n\n${yield* decomposerPrompt(command, shell, "")}`;
+      const dispatch: Action = { do: "agent", name: "requirements-decomposer", prompt };
+      if (!ENDED_IN_ERROR.test(yield dispatch)) return;
+      const error = yield dispatch;
+      if (!ENDED_IN_ERROR.test(error)) throw new Error(`the second start did not end with an error: ${error.slice(0, 500)}`);
+      yield* command.block("carry: PROMPT_PATH=");
+      yield* write(join(project, command.values.PROMPT_PATH), `# Decomposer Prompt\n\n## Last error from subagent\n\n${error}\n\n## Subagent prompt\n\n${prompt}\n`);
+    },
+  };
+}
+/** The later message of OpenCode 2 when an agent ended without an answer. */
+const ENDED_IN_ERROR = /<background-result [^>]*state="error"/;
 
 function shipBatch(key: string, shell: Shell, path: string, answer: string, uploadFails: boolean): Play {
   return {
@@ -289,6 +315,7 @@ function ideate(key: string, shell: Shell, project: string, topic: string, sourc
 
 /** What a case left behind. */
 export interface Left {
+  host: Host;
   playing: Playing;
   permissions: string[];
   stride: StrideServer;
@@ -305,6 +332,23 @@ const lastResult = ({ playing }: Left) => playing.steps.at(-1)?.result ?? "";
 
 /** What OpenCode 1 adds to a command when it takes an `@` in the command's own text for the name of a file or folder. */
 const ATTACHED = /Called the Read tool with the following input: .*/;
+
+/**
+ * What is wrong with how the agents were started and answered. Each start the script made must be one agent, and no other may run.
+ * OpenCode 1 gives the answer as the call's result; OpenCode 2 gives it later, in the message that the commands describe.
+ */
+export function dispatchProblems({ host, playing }: Pick<Left, "host" | "playing">, state = "completed"): string[] {
+  const started = playing.steps.filter(({ action }) => action.do === "agent");
+  return [
+    ...differs("how many agents worked", started.length, playing.agents.length),
+    ...started.flatMap(({ result, first }) => {
+      if (host === "V1") return first === undefined ? [] : [`OpenCode 1 answered in the background: ${first}`];
+      const session = /sessionID: (\w+)/.exec(first ?? "")?.[1];
+      if (!session) return [`OpenCode 2 did not say that the agent works in the background: ${first ?? result.slice(0, 200)}`];
+      return lacks("the agent's result", result.slice(0, 600), `<background-result kind="subagent" sessionID="${session}" state="${state}"`);
+    }),
+  ];
+}
 
 /** True of every command. */
 function commandProblems(left: Left, name: string, args: string): string[] {
@@ -360,6 +404,8 @@ export interface Case {
   key: string;
   command: string;
   args: string;
+  /** What the model gets for `args`, when OpenCode changes them. */
+  seen?: string;
   documents: Record<string, string>;
   /** The Stride server's answer; without one it creates the goals. "none" is an address where nothing listens. */
   answer?: Answer | "none";
@@ -391,6 +437,8 @@ function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case 
       if (!existsSync(batch)) return [`no batch file at ${file}`];
       const { source_spec, source_spec_sha256 } = JSON.parse(readFileSync(batch, "utf8"));
       return [
+        ...dispatchProblems(left),
+        ...differs("how many agents were started", 1, left.playing.agents.length),
         ...uploadProblems(left),
         ...commitProblems(left, `stride-ideation: decomposition for ${key}${goal && ` goal ${GOAL_SLUG}`}`, file),
         ...differs("source_spec", path, source_spec),
@@ -399,6 +447,50 @@ function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case 
         ...differs("the decomposer got the other goal too", !goal, sent.includes("**Plugin side**")),
       ];
     },
+  };
+}
+
+/** With `saved` the agent must be started twice and its prompt saved; without it, one start ends the command. */
+function noBatchCase(name: string, key: string, shell: Shell, agent: Partial<AgentPlay>, saved = false): Case {
+  const path = requirementsPath(key);
+  const file = `docs/ideation/${STAMP}-${key}-decomposer-prompt.md`;
+  return {
+    name,
+    key,
+    command: "stridify",
+    args: path,
+    documents: { [path]: DOCUMENT },
+    play: (project) => stridifyWithoutBatch(key, shell, project, path, agent),
+    check: (left) => {
+      const prompt = join(left.project, file);
+      return [
+        ...dispatchProblems(left, agent.refused ? "error" : "completed"),
+        ...lacks("the agent's result", lastAgentResult(left), agent.refused ?? agent.answer!),
+        ...differs("how many agents were started", saved ? 2 : 1, left.playing.agents.length),
+        ...differs("the prompt was saved", saved, existsSync(prompt)),
+        ...(saved && existsSync(prompt) ? lacks("the saved prompt", readFileSync(prompt, "utf8"), REFUSED_BY_MODEL, TITLE, quotedAt("@.env")) : []),
+        ...differs("the batch file exists", false, existsSync(join(left.project, `docs/ideation/${STAMP}-${key}-stride-batch.json`))),
+        ...differs("how many batches were sent", 0, left.stride.posts.length),
+        ...differs("the commits", ["start"], lines(left.git("log", "--format=%s"))),
+      ];
+    },
+  };
+}
+const REFUSED_BY_MODEL = "host test model says no";
+const lastAgentResult = ({ playing }: Left) => playing.steps.findLast(({ action }) => action.do === "agent")?.result ?? "";
+
+/** OpenCode runs a shell mark in the arguments before the model gets the command, as the README and both commands warn. */
+function shellMarkCase(name: string, key: string, command: "ideate" | "stridify"): Case {
+  return {
+    name,
+    key,
+    command,
+    args: `${key} !\`printf '%s-%s' ran first\``,
+    seen: `${key} ran-first`,
+    documents: { "readme.txt": "a project\n" },
+    // The command's text is all this case looks at, so the model does nothing.
+    play: () => ({ key, *main() {} }),
+    check: (left) => differs("the commits", ["start"], lines(left.git("log", "--format=%s"))),
   };
 }
 
@@ -439,6 +531,8 @@ function ideateCase(name: string, key: string, shell: Shell, from: { topic: stri
       const [file = "no file"] = lines(left.git("show", "--format=", "--name-only", "HEAD"));
       const draft = left.playing.steps.find(({ action }) => action.do === "write")?.action as { path: string } | undefined;
       return [
+        ...dispatchProblems(left),
+        ...differs("how many agents were started", 1, left.playing.agents.length),
         ...(new RegExp(`^docs/ideation/\\d{4}-\\d\\d-\\d\\dT\\d{6}-${slug}-requirements\\.md$`).test(file) ? [] : [`the document is ${file}`]),
         ...commitProblems(left, `stride-ideation: ${again ? "refine requirements" : "requirements"} for ${slug}`, file),
         ...(draft && existsSync(draft.path) ? ["the draft is still there"] : []),
@@ -452,8 +546,14 @@ function ideateCase(name: string, key: string, shell: Shell, from: { topic: stri
 const REFUSAL = { error: "validation failed", details: [{ index: 0, errors: { title: ["host test says no"] } }] };
 const CRASH = "host test server broke";
 
-/** The commands of one server, whose environment names `shell`. The uploads that fail do not depend on the shell. */
-export function commandCases(shell: Shell): Case[] {
+/** What only OpenCode 2 needs: its error often names no cause, so the command tries once more before it gives up. */
+const agentErrorCase = (host: Host, shell: Shell): Case =>
+  host === "V1"
+    ? noBatchCase("an agent that ends with an error ends /stridify after one start", "hk-error", shell, { refused: REFUSED_BY_MODEL })
+    : noBatchCase("an agent that ends with an error is started once more, and then the prompt is saved", "hk-error", shell, { refused: REFUSED_BY_MODEL }, true);
+
+/** The commands of one server of `host`, whose environment names `shell`. What fails does not depend on the shell. */
+export function commandCases(host: Host, shell: Shell): Case[] {
   const both = [
     stridifyCase("/stridify, from a document to created goals", "hk-whole", shell),
     stridifyCase("/stridify --goal 1 sends one batch, of that goal", "hk-goal", shell, "1"),
@@ -467,6 +567,10 @@ export function commandCases(shell: Shell): Case[] {
   if (shell === "zsh") return both;
   return [
     ...both,
+    agentErrorCase(host, shell),
+    noBatchCase("an agent's answer with no JSON ends /stridify after one start", "hk-prose", shell, { answer: "I cannot decompose this." }),
+    shellMarkCase("a shell mark in the arguments of /stridify runs before the model is asked", "hk-mark-s", "stridify"),
+    shellMarkCase("a shell mark in the arguments of /ideate runs before the model is asked", "hk-mark-i", "ideate"),
     batchCase("a refused upload (422) shows Stride's message and keeps the batch", "hk-refused", shell, {
       answer: { status: 422, body: JSON.stringify(REFUSAL) },
       says: ["HTTP 422", "host test says no"],
@@ -488,7 +592,7 @@ export function commandCases(shell: Shell): Case[] {
 
 /** Everything wrong with a case; nothing when it passed. */
 export function problemsOf(tested: Case, left: Left): string[] {
-  return [...commandProblems(left, tested.command, tested.args), ...tested.check(left)];
+  return [...commandProblems(left, tested.command, tested.seen ?? tested.args), ...tested.check(left)];
 }
 
 /** What a person must find in OpenCode after an install. */

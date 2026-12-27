@@ -60,7 +60,7 @@ const SERVERS: Server[] = [
   { shell: "bash", install: "global" },
 ];
 
-const casesOf = ({ shell, install }: Server) => (install === "global" ? [] : commandCases(shell));
+const casesOf = (host: Host, { shell, install }: Server) => (install === "global" ? [] : commandCases(host, shell));
 const listsOn = ({ shell, install }: Server) => install === "global" || shell === "bash";
 
 export const CHECKS = {
@@ -74,7 +74,7 @@ export const CHECKS = {
 
 const checksOn = (host: Host, server: Server) => [
   ...(listsOn(server) ? [CHECKS.lists(host, server)] : []),
-  ...casesOf(server).map((tested) => CHECKS.works(host, server, tested)),
+  ...casesOf(host, server).map((tested) => CHECKS.works(host, server, tested)),
 ];
 
 /** The names of all checks of a whole run. */
@@ -192,7 +192,7 @@ async function work(tested: Case, opencode: OpenCode, model: ModelServer, env: R
       return { problems: [reason, ...playing.problems], playing };
     }
     const git = (...args: string[]) => run("git", args, project, env);
-    const left = { playing, permissions, stride, project, git };
+    const left = { host: context.host, playing, permissions, stride, project, git };
     const { agents } = context;
     for (const { name } of playing.agents) agents.started.add(name);
     agents.tools.push(...toolProblems(left).map((problem) => `${tested.key}: ${problem}`));
@@ -235,7 +235,7 @@ async function serve(program: string, server: Server, folders: Folders, context:
         if (install === "project") installInto(project, host, env);
         done(CHECKS.lists(host, server), await unlisted(opencode, project, limits.case / 6, over));
       }
-      for (const tested of casesOf(server)) {
+      for (const tested of casesOf(host, server)) {
         const { problems, playing } = await work(tested, opencode, model, env, folders.root, { ...context, signal: over });
         done(CHECKS.works(host, server, tested), problems, playing && trace(playing));
       }

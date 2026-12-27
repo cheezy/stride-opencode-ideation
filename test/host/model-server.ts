@@ -29,13 +29,16 @@ export interface AgentPlay {
   /** What it calls first, one after the other, also when OpenCode does not offer the tool: a steered model may. */
   tries?: Action[];
   answer: string;
+  /** With this, the model provider refuses the agent's last request with this message, so the agent ends with an error. */
+  refused?: string;
 }
 
 /** What has happened in a conversation so far. */
 export interface Playing {
   received: string;
-  steps: { action: Action; result: string }[];
-  /** What each launched agent was sent and offered, and what each of its `tries` gave back. */
+  /** `first` is what OpenCode 2 said when an agent started; its result then came in a later message. */
+  steps: { action: Action; result: string; first?: string }[];
+  /** What each started agent was sent and offered, and what each of its `tries` gave back. An agent started twice is here twice. */
   agents: { name: string; system: string; prompt: string; offered: string[]; results: string[] }[];
   /** The step whose result has not come yet. */
   pending?: Action;
@@ -121,7 +124,9 @@ const textsOf = (messages: Message[], role: string) =>
   messages.filter((message) => message.role === role).map((message) => textOf(message.content)).join("\n");
 
 /** What V2 answers at once when an agent starts; the agent's own answer comes later, in a turn of its own. */
-const IN_BACKGROUND = /working in the background/i;
+const IN_BACKGROUND = /working in the background \(sessionID: (\w+)\)/i;
+/** The later message that brings the result of the agent in this session. */
+const resultOf = (session: string) => `<background-result kind="subagent" sessionID="${session}"`;
 
 class Conversation {
   readonly state: Playing = { received: "", steps: [], agents: [], problems: [], finished: false };
@@ -134,16 +139,17 @@ class Conversation {
     readonly play: Play,
   ) {}
 
-  /** An agent's request: it gets the call of its next try, then the answer. */
+  /** An agent's request: it gets the call of its next try, then the answer. One with no results yet is a new start. */
   agent(name: string, messages: Message[], offered: string[]): Response {
-    const { tries = [], answer } = this.play.agents![name];
+    const { tries = [], answer, refused } = this.play.agents![name];
     const results = messages.filter(({ role }) => role === "tool").map(({ content }) => textOf(content));
     const { agents } = this.state;
-    let agent = agents.find((known) => known.name === name);
-    if (!agent) agents.push((agent = { name, system: textsOf(messages, "system"), prompt: textsOf(messages, "user"), offered, results }));
-    agent.results = results;
+    if (results.length === 0) agents.push({ name, system: textsOf(messages, "system"), prompt: textsOf(messages, "user"), offered, results });
+    else agents.findLast((known) => known.name === name)!.results = results;
     const next = tries[results.length];
-    return next ? call(toolCall(this.host, next), results.length) : say(answer);
+    if (next) return call(toolCall(this.host, next), results.length);
+    // 400: OpenCode asks again after a 5xx, and never ends the agent.
+    return refused ? Response.json({ error: { message: refused, type: "invalid_request_error" } }, { status: 400 }) : say(answer);
   }
 
   main(messages: Message[], offered: string[]): Response {
@@ -157,7 +163,7 @@ class Conversation {
       } else {
         const result = this.resultIn(messages);
         if (result === "wait") return say("waiting");
-        if (result) this.advance(result.text);
+        if (result) this.advance(result);
       }
       if (!state.pending) {
         state.finished = true;
@@ -174,26 +180,28 @@ class Conversation {
   }
 
   /** The pending step's result; "wait" when it comes later; nothing when OpenCode only asks again. */
-  private resultIn(messages: Message[]): { text: string } | "wait" | undefined {
+  private resultIn(messages: Message[]): { text: string; first?: string } | "wait" | undefined {
     const lastTool = messages.findLastIndex((message) => message.role === "tool");
     const results = messages.filter((message) => message.role === "tool").length;
     if (results === this.answered) return undefined;
     if (results !== this.answered + 1) throw new Error(`${results} results came for ${this.answered + 1} steps`);
     const text = textOf(messages[lastTool].content);
-    if (this.state.pending?.do !== "agent" || !IN_BACKGROUND.test(text)) return { text };
-    const later = messages.slice(lastTool + 1).filter((message) => message.role !== "assistant");
-    return later.length > 0 ? { text: later.map((message) => textOf(message.content)).join("\n") } : "wait";
+    const session = this.state.pending?.do === "agent" && IN_BACKGROUND.exec(text)?.[1];
+    if (!session) return { text };
+    const later = messages.slice(lastTool + 1).filter((message) => message.role !== "assistant").map((message) => textOf(message.content));
+    const result = later.find((message) => message.includes(resultOf(session)));
+    return result === undefined ? "wait" : { text: result, first: text };
   }
 
-  private advance(result?: string): void {
+  private advance(result?: { text: string; first?: string }): void {
     const { state } = this;
-    if (result !== undefined && state.pending) {
-      state.steps.push({ action: state.pending, result });
+    if (result && state.pending) {
+      state.steps.push({ action: state.pending, result: result.text, ...(result.first && { first: result.first }) });
       this.answered++;
     }
     // Cleared first: a script that throws has no next step.
     state.pending = undefined;
-    const next = result === undefined ? this.script!.next() : this.script!.next(result);
+    const next = result ? this.script!.next(result.text) : this.script!.next();
     if (!next.done) state.pending = next.value;
   }
 }

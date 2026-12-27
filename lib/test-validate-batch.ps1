@@ -7,7 +7,7 @@
 #
 # Full-parity port: every assertion in test-validate-batch.sh has a 1:1
 # counterpart here, with the same case labels in the same order, except check
-# (f), which is all Python: three cases show that it runs here. Error
+# (f), which is all Python: five cases show that it runs here. Error
 # substrings contain []-style brackets, so matching uses ordinal .Contains()
 # rather than -match/-like.
 #
@@ -281,13 +281,17 @@ try {
     # (f) secret_in_batch
     $project = Join-Path $TMP 'project'
     New-Item -ItemType Directory -Force (Join-Path $project '.git') | Out-Null
-    [System.IO.File]::WriteAllText((Join-Path $project '.env'), "API_KEY=made-up-key-0001`nAPP_NAME=made-up-name-0002`n")
+    [System.IO.File]::WriteAllText((Join-Path $project '.env'), "API_KEY=made-up-key-0001`nAPI_KEYS=made-up-keys-0012`nTOKEN2_OLD=made-up-token-0013`nAPP_NAME=made-up-name-0002`n")
     Push-Location $project
     try {
         $f = Write-Fixture 'secret.json' @'
 {"goals": [{"title": "made-up-key-0001", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}
 '@
         Assert-FailsWith '(f) a key from .env fails' $f 'the value of API_KEY from .env'
+        $f = Write-Fixture 'plural.json' '{"goals": [{"title": "made-up-keys-0012", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}'
+        Assert-FailsWith "(f) a value whose name has a secret's word in the plural fails" $f 'the value of API_KEYS from .env'
+        $f = Write-Fixture 'numbered.json' '{"goals": [{"title": "made-up-token-0013", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}'
+        Assert-FailsWith "(f) a value whose name has a numbered secret's word fails" $f 'the value of TOKEN2_OLD from .env'
         $f = Write-Fixture 'no_secret.json' @'
 {"goals": [{"title": "made-up-name-0002", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}
 '@

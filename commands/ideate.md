@@ -216,7 +216,9 @@ The skill enforces:
 [ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${DRAFT_PATH:?stride-ideation: DRAFT_PATH was not carried forward from Step 4d}"
 # The draft for the reviewer's prompt, with every @ in backquotes.
-\sed 's/@/`@`/g' < "$DRAFT_PATH" || exit 1
+# The delimiter is _, because after a slash OpenCode 1 takes an @ in this command
+# for the name of a file to attach, here the root folder of the disk.
+\sed 's_@_`@`_g' < "$DRAFT_PATH" || exit 1
 ```
 
 If the autosave failed, there is no file to print: write every `@` of the draft as `` `@` `` in the prompt yourself.

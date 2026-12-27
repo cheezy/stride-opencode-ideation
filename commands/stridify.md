@@ -324,7 +324,9 @@ Call the `task` tool (`subagent_type: "requirements-decomposer"`) with a prompt 
 [ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 # The text for the prompt, with every @ in backquotes.
-\sed 's/@/`@`/g' < "$REQUIREMENTS_PATH" || exit 1
+# The delimiter is _, because after a slash OpenCode 1 takes an @ in this command
+# for the name of a file to attach, here the root folder of the disk.
+\sed 's_@_`@`_g' < "$REQUIREMENTS_PATH" || exit 1
 ```
 
 **Use the text exactly as printed, with every `@` as `` `@` ``.** OpenCode 1 attaches the file that an `@path` in an agent's prompt names — also `.env`, or a file outside the project — without asking and whatever the agent's permissions say. An `@` after a backquote is left alone.
@@ -426,7 +428,7 @@ When `GOAL_SLUG` is set, the block below prints the whole scoped prompt. It has 
      printf 'Decompose ONLY the surface named "%s" (item %s in the Decomposition seams section). ' "$GOAL_NAME" "$GOAL_INDEX"
      printf 'Produce a single-goal batch JSON; do NOT emit other surfaces even if mentioned.\n\nRequirements document:\n\n'
      printf '%s\n' "$SCOPED_DOC"
-   } | \sed 's/@/`@`/g'
+   } | \sed 's_@_`@`_g'
    ```
 
    Its stdout is the dispatch's whole `prompt`: the directive line, `Requirements document:` and the scoped doc. Fence the doc, change nothing else, and keep every `` `@` `` as printed. It goes into the dispatch prompt only — never write the directive yourself from the carried `GOAL_NAME`, and never paste the text back into a `bash` call.
@@ -567,7 +569,7 @@ The validator enforces these named checks, in order (`lib/validate_batch.py`'s h
 | (c) `empty_goals` | `goals` missing, not an array, or empty | `root.goals is an empty array — the decomposer returned no goals` |
 | (d) `goal_missing_field` | A goal lacks `title`, `type`, or `tasks`; or a task is not an object with a non-empty string `title` and a `type` of `work` or `defect` (a task typed `goal` fails) | `goals[0].tasks[1] is missing required field 'type'` |
 | (e) `bad_dependency_index` | A task's `dependencies[]` index is out of range, negative, or a forward / self reference | `goals[0].tasks[1].dependencies references index 5 but goal only has 2 tasks (valid indices 0..1)` |
-| (f) `secret_in_batch` | The batch holds, word for word, the value of a key, token or password from one of the project's `.env` files. A value shorter than 12 characters or with a space in it is not looked for | `the batch holds the value of API_KEY from config/.env.production` |
+| (f) `secret_in_batch` | The batch holds, word for word, the value of a key, token or password from one of the project's `.env` files. A value shorter than 12 characters or with a space in it is not looked for, and `.env` files in `node_modules`, `deps`, `_build`, `vendor`, `venv` and `.venv` are not opened | `the batch holds the value of API_KEY from config/.env.production` |
 
 A validation failure here is a **subagent regression** — the requirements-decomposer agent's contract guarantees a valid root-key=`goals` JSON. If you see one, the agent's prompt has drifted; surface the validator message verbatim and stop. Beyond each task's `title` and `type`, the validator does NOT check per-task Stride-API field shapes — those are the decomposer agent's responsibility, and any slip-through surfaces as a verbatim 422 in Step 9.
 

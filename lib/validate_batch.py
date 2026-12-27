@@ -25,7 +25,8 @@ The named error variants:
   (f) secret_in_batch       - a string holds the value of a key, token or
                               password from one of the project's .env files,
                               word for word. Values under 12 characters or
-                              with a space are not looked for.
+                              with a space are not looked for, and folders
+                              of installed packages are skipped.
                               An agent's search can return such a line, and
                               the batch is committed and sent to Stride. The
                               message names the key and the file, not the
@@ -46,9 +47,9 @@ from typing import Any, Iterator
 # Folders that hold other people's files.
 SKIPPED_DIRS = {".git", "node_modules", "deps", "_build", "vendor", "venv", ".venv"}
 ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*[=:]\s*(.*?)\s*")
-# A word that ends a part of the name: API_KEY and SECRET_KEY_BASE, not KEYBOARD
-# or AUTH_PROVIDER.
-SECRET_NAME = re.compile(r"(?:key|token|secret|pass|passwd|password|passphrase|pwd|credentials?)(?=[_.]|$)|auth$", re.I)
+# A word that ends a part of the name, also with an s or a number: API_KEY,
+# API_KEYS, TOKEN2 and SECRET_KEY_BASE, not KEYBOARD or AUTH_PROVIDER.
+SECRET_NAME = re.compile(r"(?:key|token|secret|pass|passwd|password|passphrase|pwd|credential)s?\d*(?=[_.]|$)|auth\d*$", re.I)
 URL_WITH_PASSWORD = re.compile(r"\w+://[^/\s@]*:([^/\s@]+)@")
 SHORTEST = 12
 

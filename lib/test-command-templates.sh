@@ -89,7 +89,8 @@ SOURCE = re.compile(r'^\s*\.\s+"\$STI_LIB/([a-z_]+\.sh)"')
 ALWAYS_SET = {'HOME', 'ZSH_VERSION', 'STI_ROOT', 'STI_LIB'}
 # OpenCode's @-reference pattern for command templates (1.16): an @ that does
 # not follow a word character or a backtick. A match naming an agent becomes
-# an agent call at expansion time, before any step runs.
+# an agent call at expansion time, before any step runs. OpenCode 1 also attaches
+# the file or folder it names; a <placeholder> names none.
 FILE_REF = re.compile(r'(?<![\w`])@(\.?[^\s`,.]*(?:\.[^\s`,.]+)*)')
 AGENTS = {a for a in os.environ.get('LINT_AGENTS', '').split(',') if a}
 
@@ -206,6 +207,8 @@ def lint(path):
         for ref in FILE_REF.findall(line):
             if ref in AGENTS:
                 out.append(f'{path}:{n}: bare @{ref} (OpenCode turns it into an agent call at expansion time): {line.strip()}')
+            elif ref and not ref.startswith('<'):
+                out.append(f'{path}:{n}: an @ before a path (OpenCode 1 attaches that file or folder to the command): {line.strip()}')
     if text.count(RULE) != 1:
         out.append(f'{path}: the fresh-shell rule {RULE} appears {text.count(RULE)} times, want 1')
     for start, body in blocks(text):
@@ -305,6 +308,9 @@ lint_catches "lint: catches a braced positional parameter" "dollar-digit" "$TMP/
 plant escaped "# Carried forward: none
 echo \"\\\$1\""
 lint_catches "lint: catches a backslash-escaped one too (OpenCode still rewrites it)" "dollar-digit" "$TMP/escaped.md"
+plant at_path "# Carried forward: none
+\\sed 's/@/x/g' < a.txt"
+lint_catches "lint: catches an @ that OpenCode 1 takes for the name of a folder" "an @ before a path" "$TMP/at_path.md"
 plant placeholder "# Carried forward: none
 . <plugin-root>/lib/filename.sh"
 lint_catches "lint: catches <plugin-root>" "<plugin-root>" "$TMP/placeholder.md"

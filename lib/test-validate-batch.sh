@@ -320,6 +320,8 @@ AUTH_PROVIDER=made-up-provider-0007
 KEYBOARD_LAYOUT=made-up-layout-0008
 SECRET_KEY_BASE=made-up-base-0009
 BASIC_AUTH=made-up-basic-0010
+API_KEYS=made-up-keys-0012
+TOKEN2_OLD=made-up-token-0013
 EOF
 printf 'TOKEN=made-up-token-0003 # note\n' > "$SECRETS/config/.ENV.Production"
 printf 'export API_TOKEN=made-up-token-0011\n' > "$SECRETS/.envrc"
@@ -350,6 +352,8 @@ secret_case "(f) the password of an address fails by itself" "made-up-password-0
 secret_case "(f) a password under 12 characters in an address passes by itself" "made-up-pw" ""
 secret_case "(f) a value whose name has a secret's word in the middle fails" "made-up-base-0009" "the value of SECRET_KEY_BASE"
 secret_case "(f) a value whose name ends in auth fails" "made-up-basic-0010" "the value of BASIC_AUTH"
+secret_case "(f) a value whose name has a secret's word in the plural fails" "made-up-keys-0012" "the value of API_KEYS"
+secret_case "(f) a value whose name has a numbered secret's word fails" "made-up-token-0013" "the value of TOKEN2_OLD"
 secret_case "(f) a plain setting whose name starts with auth passes" "made-up-provider-0007" ""
 secret_case "(f) a plain setting whose name only holds the letters of key passes" "made-up-layout-0008" ""
 secret_case "(f) a value whose name is no secret's passes" "made-up-name-0002" ""

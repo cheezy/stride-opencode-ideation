@@ -58,8 +58,8 @@ fixtures/ -> .opencode/stride-ideation/fixtures/
 /stridify <path-to-requirements.md> [--goal <name|index>] [--yes]
   -> validates the seven sections, preflights .stride_auth.md,
      dispatches requirements-decomposer (task or subagent tool; bounded retry on
-     transient failures), stamps audit metadata, writes and commits
-     the batch JSON, POSTs to /api/tasks/batch, renders the G/W table
+     transient failures), stamps audit metadata and your agent name on each goal,
+     writes and commits the batch JSON, POSTs to /api/tasks/batch, renders the G/W table
 ```
 
 ## API Authorization

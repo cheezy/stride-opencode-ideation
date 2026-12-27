@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — the board shows who created the goals, and both commands need a repository before their first question (D563)
+
+- **Goals and tasks showed no author.** `/stridify` said that it puts the running agent's name on each goal, and no step did. Step 8b now sets `created_by_agent` on every goal, replaces a name that the decomposer made up, and Step 8d does not commit a batch where one is missing or stands anywhere else (`lib/validate_batch.py --stamped`). The upload also carries the name as `agent_name` beside `goals`. A name of more than 255 characters, which Stride refuses, stops before the upload.
+- **An older batch file without the name still goes out with `--batch`**, as it is and without an empty `agent_name`.
+- **`/stridify` left its scratch file for git to commit** in a project that does not ignore `.stride/`. It now makes the folder as `/ideate` does, with a `.gitignore` inside, and stops when `.stride` is a symlink or a file, or when git would not ignore the scratch file. Your project's own `.gitignore` is not changed.
+- **Outside a git repository `/ideate` asked every question, and `/stridify` ran the whole decomposition, and then the commit failed.** Both now check first, say what to do and stop. A subfolder and a linked worktree work as before. `/stridify --batch` commits nothing and worked without a repository; it now needs one too.
+- The check that keeps your Stride token out of a batch now also finds one whose characters are written as JSON escapes.
+- A PowerShell test suite that an error ends early now fails; before, it reported success for the tests that had run.
+- The host test runs both commands in a folder without a repository, and checks the names in the request and what git status shows under `.stride/`.
+
 ### Fixed — `/stridify` fills in the fields that Stride grades, and catches a title the server refuses (D562)
 
 - **Tasks reached the board with empty review fields.** `requirements-decomposer` had no rule for the five fields that the review queue grades, no `security_considerations` in its task shape and no filled `testing_strategy` example. Its rules, its shape and every example now carry `acceptance_criteria`, `testing_strategy`, `security_considerations`, `pitfalls` and `patterns_to_follow` with real content.

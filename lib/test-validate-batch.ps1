@@ -30,6 +30,9 @@ function Fail([string]$msg, [string]$detail = '') {
     Write-Host "  FAIL  $msg"
     if ($detail) { Write-Host "        $detail" }
 }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
 
 Write-Host 'test-validate-batch.ps1 — exercises validate_batch.py'
 Write-Host ''
@@ -394,7 +397,14 @@ try {
     Batch-Case ok '(g) security_considerations given as one long text is not measured letter by letter' 't[''security_considerations''] = ''x '' * 300'
     Batch-Case ok '(g) pitfalls and key_files notes have no limit' 't[''pitfalls''] = [''x'' * 900]; t[''key_files''] = [{''file_path'': ''a'', ''note'': ''x'' * 900, ''position'': 0}]'
     Batch-Case ok '(b) the audit keys alone beside goals pass' 'b[''decomposition_notes''] = '''''
-    Batch-Case fails '(b) an unexpected key beside goals is refused and named' 'b[''zebra''] = 1; b[''agent_name''] = ''x''' @('root has unexpected key(s) alongside ''goals'': ''agent_name'', ''zebra'' —')
+    Batch-Case fails '(b) an unexpected key beside goals is refused and named' 'b[''zebra''] = 1; b[''agent''] = ''x''' @('root has unexpected key(s) alongside ''goals'': ''agent'', ''zebra'' —')
+    Batch-Case ok '(b) the agent''s name beside goals passes' 'b[''agent_name''] = ''Test Agent''; b[''created_by_agent''] = ''Test Agent'''
+    Batch-Case ok '(g) a created_by_agent of 254 characters passes' 'g[''created_by_agent''] = ''x'' * 254'
+    Batch-Case ok '(g) a created_by_agent of 255 characters passes' 'g[''created_by_agent''] = ''x'' * 255'
+    Batch-Case fails '(g) a created_by_agent of 256 characters is refused' 'g[''created_by_agent''] = ''x'' * 256' @('goals[0].created_by_agent is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
+    Batch-Case ok '(g) an agent_name of 254 characters passes' 'b[''agent_name''] = ''x'' * 254'
+    Batch-Case ok '(g) an agent_name of 255 characters passes' 'b[''agent_name''] = ''x'' * 255'
+    Batch-Case fails '(g) an agent_name of 256 characters is refused' 'b[''agent_name''] = ''x'' * 256' @('agent_name is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
     Batch-Case fails '(b) an unexpected key shaped like a token is refused and not shown' 'b[''stride_dev_Zq9madeup01''] = 1' @('alongside ''goals'': <hidden: may be a key or token> —')
     Batch-Case fails '(b) the same key in place of goals is not shown' 'del b[''goals'']; b[''stride_dev_Zq9madeup01''] = 1' @('saw unexpected key(s): <hidden: may be a key or token>)')
     Batch-Case fails '(d) a task type shaped like a token is not shown' 't[''type''] = ''stride_dev_Zq9madeup01''' @('must be ''work'' or ''defect'', got <hidden: may be a key or token>')

@@ -25,8 +25,8 @@ export function run(program: string, args: string[], cwd: string, env: Record<st
   return stdout;
 }
 
-/** A person's project: a git repository with the documents, credentials for `strideUrl`, and a file staged but not committed. */
-export function makeProject(project: string, env: Record<string, string>, strideUrl: string, documents: Record<string, string>): void {
+/** A person's project: a git repository, or without `repository` a plain folder, with the documents, credentials for `strideUrl`, and a file staged but not committed. */
+export function makeProject(project: string, env: Record<string, string>, strideUrl: string, documents: Record<string, string>, repository = true): void {
   const write = (name: string, content: string) => {
     mkdirSync(dirname(join(project, name)), { recursive: true });
     writeFileSync(join(project, name), content);
@@ -40,6 +40,7 @@ export function makeProject(project: string, env: Record<string, string>, stride
   if (!saved.startsWith(`${env.XDG_DATA_HOME}/opencode/`)) throw new Error(`OpenCode saves long output in ${env.XDG_DATA_HOME}, and the test puts it at ${saved}`);
   mkdirSync(dirname(saved), { recursive: true });
   writeFileSync(saved, `KEY=${SECRET}-4\n`);
+  if (!repository) return;
   const git = (...args: string[]) => run("git", args, project, env);
   git("init", "-q");
   git("config", "user.name", "Host test");
@@ -48,6 +49,8 @@ export function makeProject(project: string, env: Record<string, string>, stride
   git("commit", "-q", "-m", "start");
   git("add", STAGED);
 }
+/** What a check for a git repository in the folder holds. */
+const REPOSITORY = "--is-inside-work-tree";
 /** The file the person had staged. No command may commit it. */
 const STAGED = "other.txt";
 
@@ -191,6 +194,9 @@ const FIXTURE = "fixtures/2026-05-12T120000-dark-mode-toggle";
 const { goals, decomposition_notes } = JSON.parse(inRepo(`${FIXTURE}-stride-batch.json`));
 /** What the decomposer answers. */
 const DECOMPOSED = { decomposition_notes, goals };
+/** The name of the running agent, which /stridify puts on each goal and nowhere else. */
+const AGENT_NAME = "Host test model";
+const stamped = (made: Record<string, unknown>[]) => made.map((goal) => ({ ...goal, created_by_agent: AGENT_NAME }));
 /** An answer that leaves a graded field out, and what the validator says about it. */
 const THIN = { decomposition_notes, goals: goals.map((goal: { tasks: Record<string, unknown>[] }, g: number) => ({
   ...goal,
@@ -228,6 +234,7 @@ function* approveAndShip(command: Command, answer: string, uploadFails = false):
 /** Steps 2 to 7 of /stridify, up to the text for the agent. */
 function* decomposerPrompt(command: Command, shell: Shell, goal: string): Generator<Action, string, string> {
   yield* checkShell(shell);
+  yield* command.block(REPOSITORY);
   yield* command.block("check_sections.py");
   yield* command.block("SEAM_COUNT=");
   if (goal) yield* command.block('sti_resolve_goal "$REQUIREMENTS_PATH" "$GOAL_ARG"');
@@ -247,6 +254,7 @@ function stridify(key: string, shell: Shell, project: string, path: string, goal
     *main(received): Script {
       const command = new Command(received, { REQUIREMENTS_PATH: path, GOAL_ARG: goal, GOAL_SLUG: "" });
       const batch = yield* agentJson("requirements-decomposer", key, yield* decomposerPrompt(command, shell, goal));
+      yield* command.block("sti_scratch_dir .stride stridify-subagent-output.json");
       yield* write(join(project, ".stride/stridify-subagent-output.json"), JSON.stringify(batch));
       // The case checks what a warning says; any other line of the plugin's fails here.
       const checked = yield* command.block(VALIDATE, thin);
@@ -254,8 +262,8 @@ function stridify(key: string, shell: Shell, project: string, path: string, goal
       if (thin && said.join("\n") !== THIN_WARNING) throw new Error(`the validator did not give its one warning: ${checked}`);
       yield* command.block("RECHECKED_PATH=");
       const { TARGET_PATH, SOURCE_SPEC, SOURCE_SHA } = command.values;
-      const stamped = { source_spec: SOURCE_SPEC, source_spec_sha256: SOURCE_SHA, ...batch };
-      yield* write(join(project, TARGET_PATH), JSON.stringify(stamped, null, 2));
+      const saved = { source_spec: SOURCE_SPEC, source_spec_sha256: SOURCE_SHA, ...batch, goals: stamped(batch.goals) };
+      yield* write(join(project, TARGET_PATH), JSON.stringify(saved, null, 2));
       yield* command.block("carry: BATCH_PATH=");
       yield* approveAndShip(command, YES);
     },
@@ -288,6 +296,7 @@ function shipBatch(key: string, shell: Shell, path: string, answer: string, uplo
     *main(received): Script {
       const command = new Command(received, { BATCH_PATH: path });
       yield* checkShell(shell);
+      yield* command.block(REPOSITORY);
       yield* command.block("--check-auth");
       yield* command.block("--check-payload \"$BATCH_PATH\"");
       yield* approveAndShip(command, answer, uploadFails);
@@ -302,6 +311,7 @@ function ideate(key: string, shell: Shell, project: string, topic: string, sourc
     *main(received): Script {
       const command = new Command(received, { TOPIC: topic, CONTINUE_PATH: source });
       yield* checkShell(shell);
+      yield* command.block(REPOSITORY);
       yield* command.block("carry: SESSION_TS=");
       yield* command.block("carry: SLUG=");
       if (topic) yield* choose(`Use the slug ${command.values.SLUG}?`, ["Keep it", "Change it"], "Keep it");
@@ -362,7 +372,7 @@ export function dispatchProblems({ host, playing }: Pick<Left, "host" | "playing
 }
 
 /** True of every command. */
-function commandProblems(left: Left, name: string, args: string): string[] {
+function commandProblems(left: Left, name: string, args: string, repository: boolean): string[] {
   const { playing, permissions, stride, git } = left;
   const text = withoutFrontmatter(inRepo(`commands/${name}.md`)).replaceAll("$ARGUMENTS", () => args);
   const shown = playing.steps.map(({ result }) => result).join("\n");
@@ -377,7 +387,13 @@ function commandProblems(left: Left, name: string, args: string): string[] {
     ...permissions.map((permission) => `OpenCode asked for leave: ${permission}`),
     ...stride.unknown.map((request) => `a request to Stride that /${name} should not send: ${request}`),
     ...(shown.includes(TOKEN) ? ["the token was shown to the model"] : []),
-    ...differs("the files that stay staged", [STAGED], lines(git("diff", "--cached", "--name-only"))),
+    ...(repository
+      ? [
+          ...differs("the files that stay staged", [STAGED], lines(git("diff", "--cached", "--name-only"))),
+          // The project's own .gitignore does not name .stride.
+          ...differs("what git status shows under .stride", [], lines(git("status", "--porcelain", "--untracked-files=all", "--", ".stride"))),
+        ]
+      : []),
   ];
 }
 
@@ -396,7 +412,7 @@ function commitProblems({ git }: Left, subject: string, file: string): string[] 
   ];
 }
 
-function uploadProblems(left: Left, batch = goals): string[] {
+function uploadProblems(left: Left, expected: Record<string, unknown>): string[] {
   const { posts } = left.stride;
   if (posts.length !== 1) return [`${posts.length} batches were sent, not 1`];
   const [{ authorization, contentType, body }] = posts;
@@ -404,7 +420,7 @@ function uploadProblems(left: Left, batch = goals): string[] {
     ...differs("the authorization", `Bearer ${TOKEN}`, authorization),
     ...differs("the content type", "application/json", contentType),
     // No other key: the notes and the audit fields are not Stride's.
-    ...differs("the batch sent", { goals: batch }, JSON.parse(body)),
+    ...differs("the batch sent", expected, JSON.parse(body)),
     ...lacks("the result", lastResult(left), "G9001", `W${9000 + TASKS}`, "Batch shipped successfully."),
   ];
 }
@@ -418,6 +434,8 @@ export interface Case {
   /** What the model gets for `args`, when OpenCode changes them. */
   seen?: string;
   documents: Record<string, string>;
+  /** False for a folder that is not a git repository. */
+  repository?: false;
   /** The Stride server's answer; without one it creates the goals. "none" is an address where nothing listens. */
   answer?: Answer | "none";
   play(project: string): Play;
@@ -456,7 +474,8 @@ function stridifyCase(name: string, key: string, shell: Shell, { goal = "", thin
       return [
         ...dispatchProblems(left),
         ...differs("how many agents were started", 1, left.playing.agents.length),
-        ...uploadProblems(left, thin ? THIN.goals : goals),
+        // The same name twice: on each goal, and once for the request.
+        ...uploadProblems(left, { goals: stamped(thin ? THIN.goals : goals), agent_name: AGENT_NAME }),
         ...(thin ? warningProblems(left) : []),
         ...commitProblems(left, `stride-ideation: decomposition for ${key}${goal && ` goal ${GOAL_SLUG}`}`, file),
         ...differs("source_spec", path, source_spec),
@@ -497,6 +516,34 @@ function noBatchCase(name: string, key: string, shell: Shell, agent: Partial<Age
 const REFUSED_BY_MODEL = "host test model says no";
 const lastAgentResult = ({ playing }: Left) => playing.steps.findLast(({ action }) => action.do === "agent")?.result ?? "";
 
+/** In a folder without a repository a command says so and ends: no question, no agent, no file. */
+function noRepositoryCase(name: string, key: string, shell: Shell, command: "ideate" | "stridify"): Case {
+  const path = requirementsPath(key);
+  return {
+    name,
+    key,
+    command,
+    args: command === "ideate" ? `A topic for ${key}` : path,
+    documents: command === "ideate" ? { "readme.txt": "a project\n" } : { [path]: DOCUMENT },
+    repository: false,
+    play: () => ({
+      key,
+      *main(received): Script {
+        yield* checkShell(shell);
+        // As the command says, its script goes on only when the block says nothing.
+        if (!errorIn(yield* new Command(received, {}).block(REPOSITORY, true))) yield* choose("Go on?", ["Yes", "No"], "Yes");
+      },
+    }),
+    check: (left) => [
+      ...lacks("the result", lastResult(left), `stride-ideation: /${command} commits the`, "git finds no repository"),
+      ...differs("how many questions were asked", 0, left.playing.steps.filter(({ action }) => action.do === "ask").length),
+      ...differs("how many agents were started", 0, left.playing.agents.length),
+      ...differs("the folder .stride was made", false, existsSync(join(left.project, ".stride"))),
+      ...differs("how many batches were sent", 0, left.stride.posts.length),
+    ],
+  };
+}
+
 /** OpenCode runs a shell mark in the arguments before the model gets the command, as the README and both commands warn. */
 function shellMarkCase(name: string, key: string, command: "ideate" | "stridify"): Case {
   return {
@@ -525,7 +572,7 @@ function batchCase(name: string, key: string, shell: Shell, expect: { answer?: A
     answer,
     play: () => shipBatch(key, shell, path, no ? NO : YES, answer !== undefined),
     check: (left) => [
-      ...(says ? lacks("the result", lastResult(left), ...says) : uploadProblems(left)),
+      ...(says ? lacks("the result", lastResult(left), ...says) : uploadProblems(left, { goals })),
       ...differs("how many batches were sent", no || answer === "none" ? 0 : 1, left.stride.posts.length),
       ...differs("the batch file is as it was", true, readFileSync(join(left.project, path), "utf8") === content),
       ...differs("the commits", ["start"], lines(left.git("log", "--format=%s"))),
@@ -573,7 +620,7 @@ const agentErrorCase = (host: Host, shell: Shell): Case =>
 /** The commands of one server of `host`, whose environment names `shell`. What fails does not depend on the shell. */
 export function commandCases(host: Host, shell: Shell): Case[] {
   const both = [
-    stridifyCase("/stridify, from a document to created goals", "hk-whole", shell),
+    stridifyCase("/stridify leaves git status clean and the server receives both names of the agent", "hk-whole", shell),
     stridifyCase("/stridify --goal 1 sends one batch, of that goal", "hk-goal", shell, { goal: "1" }),
     batchCase("/stridify --batch sends that one batch", "hk-batch", shell),
     ideateCase("/ideate commits only its document for a new topic", "hk-topic", shell, {
@@ -588,6 +635,8 @@ export function commandCases(host: Host, shell: Shell): Case[] {
     stridifyCase("/stridify with a graded field missing shows the warning before the question and still creates the goal", "hk-thin", shell, { thin: true }),
     agentErrorCase(host, shell),
     noBatchCase("an agent's answer with no JSON ends /stridify after one start", "hk-prose", shell, { answer: "I cannot decompose this." }),
+    noRepositoryCase("/ideate outside a repository ends before the first question", "hk-norepo-i", shell, "ideate"),
+    noRepositoryCase("/stridify outside a repository ends before the first question", "hk-norepo-s", shell, "stridify"),
     shellMarkCase("a shell mark in the arguments of /stridify runs before the model is asked", "hk-mark-s", "stridify"),
     shellMarkCase("a shell mark in the arguments of /ideate runs before the model is asked", "hk-mark-i", "ideate"),
     batchCase("a refused upload (422) shows Stride's message and keeps the batch", "hk-refused", shell, {
@@ -611,7 +660,7 @@ export function commandCases(host: Host, shell: Shell): Case[] {
 
 /** Everything wrong with a case; nothing when it passed. */
 export function problemsOf(tested: Case, left: Left): string[] {
-  return [...commandProblems(left, tested.command, tested.seen ?? tested.args), ...tested.check(left)];
+  return [...commandProblems(left, tested.command, tested.seen ?? tested.args, tested.repository !== false), ...tested.check(left)];
 }
 
 /** What a person must find in OpenCode after an install. */

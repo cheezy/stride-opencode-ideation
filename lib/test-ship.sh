@@ -303,6 +303,58 @@ contains "2xx: created_by_agent survives the strip" "$C/log/payload" '"created_b
 if grep -q '"source_spec"' "$TMP/batch.json"; then pass "2xx: the on-disk batch JSON is not modified"; else fail "2xx: on-disk batch JSON lost its audit fields"; fi
 no_temp_left "2xx: every temp file is removed"
 
+# --- who made the goals ---------------------------------------------------------
+
+# named <out> <python> — batch.json with one change to its goals, `goals`.
+named() {
+  python3 -c 'import json,sys
+b = json.load(open(sys.argv[1])); goals = b["goals"]
+exec(sys.argv[3])
+json.dump(b, open(sys.argv[2], "w"))' "$TMP/batch.json" "$TMP/$1" "$2"
+}
+# sent <python on `sent`, the request> — prints what it gives for the request.
+sent() { python3 -c 'import json,sys; sent = json.load(open(sys.argv[1], encoding="utf-8")); print(eval(sys.argv[2]))' "$C/log/payload" "$1"; }
+sent_is() { if [ "$(sent "$2")" = "$3" ]; then pass "$1"; else fail "$1" "got [$(sent "$2")] want [$3]"; fi; }
+
+sent_is "author: ship.sh sends agent_name beside goals" 'sent["agent_name"]' "Claude Opus 5.5"
+sent_is "author: the request holds nothing else beside goals" 'sorted(sent)' "['agent_name', 'goals']"
+
+named two.json 'goals.append(dict(goals[0], title="Goal two")); b["created_by_agent"] = "Root"'
+FAKE_CODE=201 FAKE_BODY="$TMP/created.json" run_ship author-two "$TMP/two.json"
+rc_is "author: a batch of two goals ships" 0
+sent_is "author: a created_by_agent on the root is not sent" 'sorted(sent)' "['agent_name', 'goals']"
+sent_is "author: created_by_agent stays on each of two goals" '[goal["created_by_agent"] for goal in sent["goals"]] + [sent["agent_name"]]' "['Claude Opus 5.5', 'Claude Opus 5.5', 'Claude Opus 5.5']"
+
+named older.json 'del goals[0]["created_by_agent"]'
+FAKE_CODE=201 FAKE_BODY="$TMP/created.json" run_ship author-older "$TMP/older.json"
+rc_is "author: a batch without created_by_agent ships" 0
+sent_is "author: a batch without created_by_agent is sent unchanged, without an empty agent_name" 'sent == {"goals": [{"title": "Goal one", "type": "goal", "tasks": [{"title": "Task one", "type": "work"}]}]}' "True"
+
+named mixed.json 'goals.append(dict(goals[0], created_by_agent="Other"))'
+FAKE_CODE=201 FAKE_BODY="$TMP/created.json" run_ship author-mixed "$TMP/mixed.json"
+rc_is "author: a batch whose goals name two agents ships" 0
+sent_is "author: goals that name two agents give no agent_name" '"agent_name" in sent' "False"
+
+# shellcheck disable=SC2016
+named odd.json 'goals[0]["created_by_agent"] = "Zoë \"x\"\n$(touch pwned) \u0027; `id`"'
+FAKE_CODE=201 FAKE_BODY="$TMP/created.json" run_ship author-odd "$TMP/odd.json"
+rc_is "author: a name with a quote, an accent and a newline ships" 0
+# shellcheck disable=SC2016
+sent_is "author: a name with a quote, an accent and a newline is sent as valid JSON, letter for letter" 'sent["agent_name"] == sent["goals"][0]["created_by_agent"] == "Zoë \"x\"\n$(touch pwned) \u0027; `id`"' "True"
+if [ -z "$(find "$TMP" -name pwned)" ]; then pass "author: nothing in a name runs as a command"; else fail "author: a command in the name ran"; fi
+
+named long.json 'goals[0]["created_by_agent"] = "x" * 256'
+FAKE_CODE=201 FAKE_BODY="$TMP/created.json" run_ship author-long "$TMP/long.json"
+rc_is "author: a name of 256 characters is refused before the upload" 1
+contains "author: a name of 256 characters is named with its limit" "$C/err" "created_by_agent is 256 characters long"
+calls_are "author: curl never runs for a name of 256 characters" 0
+
+named token.json "goals[0]['created_by_agent'] = '$TOKEN'"
+FAKE_CODE=201 FAKE_BODY="$TMP/created.json" run_ship author-token "$TMP/token.json"
+rc_is "author: a token as the name is refused" 1
+calls_are "author: curl never runs with a token as the name" 0
+no_token_anywhere "author: a token as the name is never printed"
+
 # /stridify --batch ships a batch that may have been written by hand, with no
 # local audit fields at all: it must ship as-is.
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [d.pop(k, None) for k in ("source_spec","source_spec_sha256","decomposition_notes")]; json.dump(d, open(sys.argv[2], "w"), indent=2)' "$TMP/batch.json" "$TMP/hand-batch.json"
@@ -358,6 +410,18 @@ printf '\357\273\277%s\n' "$TOKEN" | python3 "$SUPPORT" has-token "$TMP/has-toke
 rc_val=$?; [ "$rc_val" = 0 ] && pass "has-token: a BOM-prefixed token on stdin is still found (exit 0)" || fail "has-token: BOM-prefixed token" "rc=$rc_val"
 printf '%s' "$TOKEN" | python3 "$SUPPORT" has-token "$TMP/batch.json"
 rc_val=$?; [ "$rc_val" = 1 ] && pass "has-token: a clean file is reported clean (exit 1)" || fail "has-token: clean file" "rc=$rc_val"
+# JSON may write a character as \uXXXX, with hex digits of either case.
+for form in 'x' 'X'; do
+  python3 -c 'import sys; print("\"" + "".join("\\u00" + format(ord(c), "02" + sys.argv[2]) for c in sys.argv[1]) + "\"")' "$TOKEN" "$form" > "$TMP/escaped.txt"
+  printf '%s' "$TOKEN" | python3 "$SUPPORT" has-token "$TMP/escaped.txt"
+  rc_val=$?; [ "$rc_val" = 0 ] && pass "has-token: a token in JSON escapes (%02$form) is found" || fail "has-token: escaped token (%02$form)" "rc=$rc_val"
+done
+python3 -c 'import sys; t = sys.argv[1]; print("\\u00" + format(ord(t[0]), "02x") + t[1:].replace("/", "\\/"))' "$TOKEN" > "$TMP/escaped.txt"
+printf '%s' "$TOKEN" | python3 "$SUPPORT" has-token "$TMP/escaped.txt"
+rc_val=$?; [ "$rc_val" = 0 ] && pass "has-token: a token with one escaped character is found" || fail "has-token: partly escaped token" "rc=$rc_val"
+printf '%s' "${TOKEN%?}" > "$TMP/escaped.txt"
+printf '%s' "$TOKEN" | python3 "$SUPPORT" has-token "$TMP/escaped.txt"
+rc_val=$?; [ "$rc_val" = 1 ] && pass "has-token: a text one character short of the token is not one" || fail "has-token: near miss" "rc=$rc_val"
 printf 'not a token!' | python3 "$SUPPORT" has-token "$TMP/batch.json"
 rc_val=$?; [ "$rc_val" = 2 ] && pass "has-token: a token outside the expected charset fails the check (exit 2)" || fail "has-token: malformed token" "rc=$rc_val"
 printf '%s' "$TOKEN" | python3 "$SUPPORT" has-token "$TMP/no-such-file.json" 2>/dev/null

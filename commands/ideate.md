@@ -52,7 +52,18 @@ OpenCode puts the arguments into this command's text and then runs every shell m
 
 Follow these steps in order. Do NOT skip steps.
 
-### Step 1: Parse `$ARGUMENTS`
+### Step 1: Check the repository and parse `$ARGUMENTS`
+
+First check that there is a git repository, before you ask the user anything. If this fragment fails, show its message and stop:
+
+```bash
+# Carried forward: none
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
+if [ "$(\git rev-parse --is-inside-work-tree 2>/dev/null)" != true ]; then
+  echo "stride-ideation: /ideate commits the document it writes, and git finds no repository it can use in this folder. Start OpenCode in your project's repository, or run git init here first, then run /ideate again." >&2
+  exit 1
+fi
+```
 
 The user invoked you with `$ARGUMENTS`. Parse in this fixed order — `--continue` first, then `--input`, then `--profile`, then everything remaining is `TOPIC`:
 

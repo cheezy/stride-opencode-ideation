@@ -28,6 +28,11 @@ function Fail([string]$msg, [string]$detail = '') {
     Write-Host "  FAIL  $msg"
     if ($detail) { Write-Host "        $detail" }
 }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
+# Strict mode ends the suite on a property that is not there; this gives $null.
+function Prop($Object, [string]$Name) { $p = $Object.PSObject.Properties[$Name]; if ($p) { $p.Value } }
 function Check([string]$Label, [bool]$Cond, [string]$Detail = '') { if ($Cond) { Pass $Label } else { Fail $Label $Detail } }
 
 # A fake value only — the tests assert it never escapes into output.
@@ -214,6 +219,39 @@ try {
     Check '2xx: created_by_agent survives the strip' (($null -ne $Req) -and $Req.Body.Contains('"created_by_agent": "Claude Opus 5.5"'))
     Check '2xx: the on-disk batch JSON is not modified' ([System.IO.File]::ReadAllText((J 'batch.json')) -ceq $beforeBatch)
     No-TempLeft '2xx: every temp file is removed'
+
+    # --- who made the goals ---------------------------------------------------------
+    # The same cases as in test-ship.sh. ConvertFrom-Json reads what was sent.
+    function Named([string]$File, [string]$Old, [string]$New) {
+        [System.IO.File]::WriteAllText((J $File), $batchJson.Replace($Old, $New))
+    }
+    $author = '"created_by_agent": "Claude Opus 5.5"'
+    $sent = $Req.Body | ConvertFrom-Json
+    Check 'author: ship.ps1 sends agent_name beside goals' ((Prop $sent 'agent_name') -ceq 'Claude Opus 5.5')
+    Check 'author: the request holds nothing else beside goals' ((@($sent.PSObject.Properties.Name | Sort-Object) -join ',') -ceq 'agent_name,goals')
+
+    Named 'older.json' "$author," ''
+    Invoke-Ship 'author-older' @((J 'older.json')) -Code 201 -Body $created
+    Rc-Is 'author: a batch without created_by_agent ships' 0
+    Check 'author: a batch without created_by_agent is sent without an empty agent_name' (($null -ne $Req) -and -not $Req.Body.Contains('agent_name') -and -not $Req.Body.Contains('created_by_agent'))
+
+    Named 'mixed.json' '"goals": [' '"goals": [{"title": "Goal zero", "type": "goal", "created_by_agent": "Other", "tasks": [{"title": "Task", "type": "work"}]},'
+    Invoke-Ship 'author-mixed' @((J 'mixed.json')) -Code 201 -Body $created
+    Rc-Is 'author: a batch whose goals name two agents ships' 0
+    Check 'author: goals that name two agents give no agent_name' (($null -ne $Req) -and -not $Req.Body.Contains('agent_name'))
+
+    $eAcute = [string][char]0x00EB
+    Named 'odd.json' $author ('"created_by_agent": "Zo' + $eAcute + ' \"x\"\n$(id)"')
+    Invoke-Ship 'author-odd' @((J 'odd.json')) -Code 201 -Body $created
+    Rc-Is 'author: a name with a quote, an accent and a newline ships' 0
+    $sent = $Req.Body | ConvertFrom-Json
+    $want = 'Zo' + $eAcute + ' "x"' + "`n" + '$(id)'
+    Check 'author: a name with a quote, an accent and a newline is sent as valid JSON, letter for letter' (((Prop $sent 'agent_name') -ceq $want) -and ((Prop @($sent.goals)[0] 'created_by_agent') -ceq $want))
+
+    Named 'long.json' $author ('"created_by_agent": "' + ('x' * 256) + '"')
+    Invoke-Ship 'author-long' @((J 'long.json'))
+    Rc-Is 'author: a name of 256 characters is refused before the upload' 1
+    Has 'author: a name of 256 characters is named with its limit' $Err 'created_by_agent is 256 characters long'
 
     Invoke-Ship 'flat' @((J 'batch.json')) -Code 201 -Body $createdFlat
     Rc-Is '2xx flat shape: exits 0' 0

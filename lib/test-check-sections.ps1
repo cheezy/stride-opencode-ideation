@@ -22,6 +22,9 @@ function Fail([string]$msg, [string]$detail = '') {
     Write-Host "  FAIL  $msg"
     if ($detail) { Write-Host "        $detail" }
 }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "sti-sections-$([System.IO.Path]::GetRandomFileName())"
 New-Item -ItemType Directory -Path $tmp | Out-Null

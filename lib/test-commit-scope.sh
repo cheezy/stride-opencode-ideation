@@ -159,13 +159,16 @@ ln -s README "$R/docs/ideation/link-requirements.md"
 run_commit "$TMP/ideate-commit.sh" "TARGET_PATH=docs/ideation/link-requirements.md" "SLUG=x" "CONTINUE_PATH=" "DRAFT_PATH=.stride/none-draft.md"
 expect_eq "not-a-file: a symlink TARGET_PATH stops the fragment" "$RC" "1"
 
+# The smallest batch that passes the fragment's check of Step 8b's stamp.
+STAMPED='{"goals": [{"title": "G", "type": "goal", "created_by_agent": "Test Agent", "tasks": [{"title": "T", "type": "work"}]}]}'
+
 # --- /stridify Step 8d ----------------------------------------------------------
 
 printf '\n/stridify Step 8d with unrelated work already staged and spaces in the path\n'
 new_repo stridify
 BATCH="docs/my ideas/2026-05-12T120000-dark-mode-kanban-app-stride-batch.json"
 mkdir -p "$R/docs/my ideas"
-printf '{"goals": []}\n' > "$R/$BATCH"
+printf '%s\n' "$STAMPED" > "$R/$BATCH"
 run_commit "$TMP/stridify-commit.sh" "TARGET_PATH=$BATCH" "SLUG=dark-mode" "GOAL_SLUG=kanban-app"
 expect_eq "stridify: the commit succeeds" "$RC" "0"
 expect_eq "stridify: the commit contains only the batch JSON" "$(committed)" "$BATCH"
@@ -188,7 +191,7 @@ printf 'other\n' > "$R/docs-other.json"
 git -C "$R" add docs-other.json
 BATCH="docs/*-stride-batch.json"
 mkdir -p "$R/docs"
-printf '{"goals": []}\n' > "$R/$BATCH"
+printf '%s\n' "$STAMPED" > "$R/$BATCH"
 printf 'decoy\n' > "$R/docs/decoy-stride-batch.json"
 run_commit "$TMP/stridify-commit.sh" "TARGET_PATH=$BATCH" "SLUG=dark-mode" "GOAL_SLUG="
 expect_eq "magic: the commit succeeds" "$RC" "0"

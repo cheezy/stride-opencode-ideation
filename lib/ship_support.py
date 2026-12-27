@@ -12,16 +12,15 @@ Usage:
         anything shaped like a Stride token (stride_<env>_<base64>, which also
         catches a truncated echo); and the value of any "Bearer <value>".
     <token on stdin> | python3 ship_support.py has-token <file>
-        Exit 0 when <file> contains the token (raw or JSON-escaped), 1 when
-        it does not, 2 when the check could not be made (unreadable file, a
-        token outside read_auth.py's character set, any error). Callers treat
-        ONLY 1 as clean, so a failed check refuses rather than sends. Prints
-        nothing about the token either way.
+        Exit 0 when <file> contains the token (raw, or with JSON escapes for
+        any of its characters), 1 when it does not, 2 when the check could not
+        be made (unreadable file, a token outside read_auth.py's character
+        set, any error). Callers treat ONLY 1 as clean, so a failed check
+        refuses rather than sends. Prints nothing about the token either way.
     python3 ship_support.py strip <batch.json> <payload.json>
-        Write the API payload (the batch without its local-audit fields, as
-        lib/strip_audit_fields.py prints it) to <payload.json> as UTF-8. Used
-        by ship.ps1, whose `>` redirect would re-encode a native command's
-        output (UTF-16 on Windows PowerShell 5.1).
+        Write the API payload, as lib/strip_audit_fields.py prints it, to
+        <payload.json> as UTF-8. Used by ship.ps1, whose `>` redirect would
+        re-encode a native command's output (UTF-16 on Windows PowerShell 5.1).
     python3 ship_support.py render <response.json>
         Print the created-identifiers table. Exit 3 when the 2xx body cannot be
         rendered, 4 when it lists no goals. The whole table is built before
@@ -80,7 +79,9 @@ def has_token(path: str) -> None:
             sys.exit(2)
         with open(path, "rb") as fp:
             body = fp.read()
-        if token in body or token.replace(b"/", b"\\/") in body:
+        # JSON may write any character of the token as \uXXXX, and "/" as "\/".
+        body = re.sub(rb"\\u00([0-7][0-9A-Fa-f])", lambda m: bytes([int(m[1], 16)]), body)
+        if token in body or token in body.replace(b"\\/", b"/"):
             sys.exit(0)
         sys.exit(1)
     except SystemExit:
@@ -129,7 +130,7 @@ def render(path: str) -> None:
 
 
 def strip(src: str, dst: str) -> None:
-    from strip_audit_fields import LOCAL_AUDIT_FIELDS
+    from strip_audit_fields import api_payload
     try:
         with open(src, "r", encoding="utf-8") as fp:
             doc = json.load(fp)
@@ -141,10 +142,8 @@ def strip(src: str, dst: str) -> None:
             f"stride-ideation: top-level JSON value must be an object, got {type(doc).__name__}\n"
         )
         sys.exit(1)
-    for field in LOCAL_AUDIT_FIELDS:
-        doc.pop(field, None)
     with open(dst, "w", encoding="utf-8") as fp:
-        json.dump(doc, fp, indent=2)
+        json.dump(api_payload(doc), fp, indent=2)
         fp.write("\n")
 
 

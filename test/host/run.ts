@@ -179,7 +179,7 @@ async function work(tested: Case, opencode: OpenCode, model: ModelServer, env: R
   const stride = startStrideServer(tested.answer === "none" ? undefined : tested.answer);
   let playing: Playing | undefined;
   try {
-    makeProject(project, env, tested.answer === "none" ? "http://127.0.0.1:9" : stride.url, tested.documents);
+    makeProject(project, env, tested.answer === "none" ? "http://127.0.0.1:9" : stride.url, tested.documents, tested.repository !== false);
     installInto(project, context.host, env);
     playing = model.play(tested.play(project));
     const limit = AbortSignal.timeout(context.limits.case);

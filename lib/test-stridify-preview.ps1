@@ -22,6 +22,9 @@ $script:PASS = 0
 $script:FAIL = 0
 function Pass($m) { $script:PASS++; Write-Host "  PASS  $m" }
 function Fail($m, $d = '') { $script:FAIL++; Write-Host "  FAIL  $m"; if ($d) { Write-Host "        $d" } }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
 
 Write-Host 'test-stridify-preview.ps1 — exercises the Step 8.5 preview gate + --yes bypass'
 Write-Host ''

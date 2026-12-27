@@ -52,7 +52,18 @@ OpenCode puts the arguments into this command's text and then runs every shell m
 
 Follow these steps in order. Do NOT skip steps.
 
-### Step 1: Parse `$ARGUMENTS`
+### Step 1: Check the repository and parse `$ARGUMENTS`
+
+First check that there is a git repository, before you ask the user anything. If this fragment fails, show its message and stop:
+
+```bash
+# Carried forward: none
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
+if [ "$(\git rev-parse --is-inside-work-tree 2>/dev/null)" != true ]; then
+  echo "stride-ideation: /stridify commits the batch it makes, and git finds no repository it can use in this folder. Start OpenCode in your project's repository, or run git init here first, then run /stridify again." >&2
+  exit 1
+fi
+```
 
 The user invoked you with `$ARGUMENTS`. Parse in this fixed order — `--batch` first, then `--goal`, then `--yes` / `--auto-approve`, then the trimmed remainder is `REQUIREMENTS_PATH`:
 
@@ -66,7 +77,7 @@ The user invoked you with `$ARGUMENTS`. Parse in this fixed order — `--batch` 
 
 ### Step 1b: Ship an existing batch (only with `--batch`)
 
-`--batch` exists so a batch that is already on disk — declined at the Step 8.5 gate, stopped by a failed POST, or saved by hand from a Step 7.5 recovery — can be shipped without re-running the decomposer (which would produce a different batch) and without a hand-written `curl`. It runs no decomposition, stamps nothing, writes and commits nothing, and never rewrites the batch file. In order:
+`--batch` exists so a batch that is already on disk — declined at the Step 8.5 gate, stopped by a failed POST, or saved by hand from a Step 7.5 recovery — can be shipped without re-running the decomposer (which would produce a different batch) and without a hand-written `curl`. It runs no decomposition, stamps nothing, writes and commits nothing, and never rewrites the batch file. It needs a git repository all the same: Step 1 checks for one before it reads the arguments. An older batch whose goals carry no `created_by_agent` is sent as it is, without `agent_name`; do not add a name to it. In order:
 
 1. **Preflight auth** — run the Step 3 fragment exactly as written.
 2. **Validate the file and warn about duplicates.** Carry `BATCH_PATH` forward as the `--batch` value:
@@ -551,7 +562,12 @@ computed by Step 5; for the run that produced this file, that path was
 
     /stridify --batch "<BATCH_TARGET_PATH>"
 
-which checks the JSON against the validator's named checks (Step 8a of
+`--batch` puts no author on the goals. Before you run it, set
+`created_by_agent` in each goal of the saved JSON to the name of the agent
+that wrote it, also where the JSON already holds a name; no other place in
+the file may name an agent.
+
+The command checks the JSON against the validator's named checks (Step 8a of
 `commands/stridify.md` lists them), previews the goals and tasks, asks for
 approval, and ships it through `lib/ship.sh` — no second decomposition and
 no hand-written curl. To check the file without shipping it, run:
@@ -604,7 +620,24 @@ Then `exit 1`. **No Stride API POST runs in this branch.**
 
 Four sub-steps that together produce the on-disk audit artifact.
 
-**(8a) Validate the subagent output.** First use the `write` tool to write the JSON extracted in Step 7d, verbatim, to `.stride/stridify-subagent-output.json` (the scratch directory `/ideate` also uses; the file is overwritten on every run and never committed). The subagent's output is untrusted, so it never goes into a `bash` call itself — no heredoc, no `printf`, no variable. Then run the structural validator at `lib/validate_batch.py` on that file. The validator owns the canonical implementation of every check; the command body delegates, surfaces the validator's stderr verbatim on failure, and shows its warnings:
+**(8a) Validate the subagent output.** First make the scratch directory, which `/ideate` also uses. `sti_scratch_dir` puts a `.gitignore` in `.stride/` that keeps the whole directory out of git, and leaves one that is already there and the project's own `.gitignore` as they are:
+
+```bash
+# Carried forward: none
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
+# Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
+if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
+elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+. "$STI_LIB/draft.sh" || exit 1
+sti_scratch_dir .stride stridify-subagent-output.json || exit 1
+```
+
+If it fails, write nothing there: show its message and stop. It refuses a `.stride` that is a symlink or a file, and a file that git would not ignore. When git already tracks `.stride/stridify-subagent-output.json`, because an older version of this command left it to be committed, tell the user to run `git rm --cached .stride/stridify-subagent-output.json`, commit, and run `/stridify` again.
+
+Then use the `write` tool to write the JSON extracted in Step 7d, verbatim, to `.stride/stridify-subagent-output.json` (the file is overwritten on every run and never committed). The subagent's output is untrusted, so it never goes into a `bash` call itself — no heredoc, no `printf`, no variable. Then run the structural validator at `lib/validate_batch.py` on that file. The validator owns the canonical implementation of every check; the command body delegates, surfaces the validator's stderr verbatim on failure, and shows its warnings:
 
 ```bash
 # Carried forward: none (the JSON is in the scratch file written just before this call)
@@ -627,41 +660,48 @@ The validator enforces these named checks, in order (`lib/validate_batch.py`'s h
 |---|---|---|
 | (a) `parse_error` | Input is not valid JSON | `JSON parse failed at line 3 col 7 (char 24): Expecting property name enclosed in double quotes` |
 | (f) `secret_in_batch` | The batch holds, word for word, the value of a key, token or password from one of the project's `.env` files. A value shorter than 12 characters or with a space in it is not looked for, and `.env` files in `node_modules`, `deps`, `_build`, `vendor`, `venv` and `.venv` are not opened | `the batch holds the value of API_KEY from config/.env.production` |
-| (b) `wrong_root_key` | Root has `tasks` instead of `goals`, a stray `tasks` alongside `goals`, or any other key beside or in place of `goals`. Only the local audit fields (`source_spec`, `source_spec_sha256`, `decomposition_notes`) may stand there | `root key 'tasks' is the most common batch-API mistake — Stride's POST /api/tasks/batch requires root key 'goals'` |
+| (b) `wrong_root_key` | Root has `tasks` instead of `goals`, a stray `tasks` alongside `goals`, or any other key beside or in place of `goals`. Only the local audit fields (`source_spec`, `source_spec_sha256`, `decomposition_notes`) and the agent's name (`agent_name`, `created_by_agent`) may stand there | `root key 'tasks' is the most common batch-API mistake — Stride's POST /api/tasks/batch requires root key 'goals'` |
 | (c) `empty_goals` | `goals` missing, not an array, or empty | `root.goals is an empty array — the decomposer returned no goals` |
 | (d) `goal_missing_field` | A goal lacks `title`, `type`, or `tasks`; or a task is not an object with a non-empty string `title` and a `type` of `work` or `defect` (a task typed `goal` fails) | `goals[0].tasks[1] is missing required field 'type'` |
 | (e) `bad_dependency_index` | A task's `dependencies[]` index is out of range, negative, or a forward / self reference | `goals[0].tasks[1].dependencies references index 5 but goal only has 2 tasks (valid indices 0..1)` |
-| (g) `length_limit` | The `title` of a goal or task, or an entry of its `security_considerations`, has more than 255 characters. Stride refuses the whole batch for one. It has no such limit on `pitfalls` or on the notes of `key_files`, so the validator has none | `goals[0].tasks[1].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch` |
+| (g) `length_limit` | The `title` of a goal or task, its `created_by_agent`, an entry of its `security_considerations`, or `agent_name`, has more than 255 characters. Stride refuses the whole batch for one. It has no such limit on `pitfalls` or on the notes of `key_files`, so the validator has none | `goals[0].tasks[1].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch` |
 
 **Warnings do not stop the command.** A batch that passes every check can still get lines on standard output that start with `stride-ideation: warning:`, with exit code 0. Show the person each one word for word before the Step 8.5 question, also with `--yes`, and go on: they decide at the question. Do not fill in the field yourself and do not start the agent again for it. There are two kinds:
 
 - **A graded field is missing or empty.** Stride grades `acceptance_criteria`, `testing_strategy`, `security_considerations`, `pitfalls` and `patterns_to_follow` when a task is reviewed, and nobody fills them in later.
 - **A text is shaped like a key or token.** The line names only its place. Never look the text up to show it.
 
-A validation failure here is a **subagent regression** — the requirements-decomposer agent's contract guarantees a valid root-key=`goals` JSON. If you see one, the agent's prompt has drifted; surface the validator message verbatim and stop. Beyond each task's `title` and `type`, the two length limits and the warnings, the validator does NOT check per-task Stride-API field shapes — those are the decomposer agent's responsibility, and any slip-through surfaces as a verbatim 422 in Step 9.
+One failure is not the end of the run: when `length_limit` names a `created_by_agent` or the root's `agent_name`, that is a name the decomposer made up. Delete that key from the scratch file with the `write` tool, as Step 8b would, and run this block once more.
+
+Any other validation failure here is a **subagent regression** — the requirements-decomposer agent's contract guarantees a valid root-key=`goals` JSON. If you see one, the agent's prompt has drifted; surface the validator message verbatim and stop. Beyond each task's `title` and `type`, the length limits and the warnings, the validator does NOT check per-task Stride-API field shapes — those are the decomposer agent's responsibility, and any slip-through surfaces as a verbatim 422 in Step 9.
 
 After the validator returns zero, also confirm that `decomposition_notes` exists at the root. It is required by the subagent contract for documenting cross-goal claim ordering. If the key is missing, set it to an empty string before the next sub-step and emit a one-line warning — but do NOT fail; some single-goal decompositions legitimately have nothing cross-goal to document.
 
-**(8b) Stamp source_spec and source_spec_sha256.** Inject the local-audit fields at the JSON root. The output JSON MUST have these exact root keys in this exact order (so a human reading the file sees the audit metadata at the top before the goal payload):
+**(8b) Stamp source_spec, source_spec_sha256 and created_by_agent.** Inject the local-audit fields at the JSON root, and the agent's name on each goal. The output JSON MUST have these exact root keys in this exact order (so a human reading the file sees the audit metadata at the top before the goal payload):
 
 ```json
 {
   "source_spec": "<SOURCE_SPEC>",
   "source_spec_sha256": "<SOURCE_SHA>",
   "decomposition_notes": "...subagent value...",
-  "goals": [...subagent value...]
+  "goals": [
+    { ...subagent value..., "created_by_agent": "<YOUR NAME>" }
+  ]
 }
 ```
 
+**created_by_agent** is who the board shows as the author of the goal and its tasks. Set it on **every** goal object, never on the root or on a task: Stride copies it from the goal to its tasks. Stride takes it only when the goal is created, so it cannot be added later. `<YOUR NAME>` is the name of the agent that runs this command, which is you: the plain model name you also use as `agent_name` with Stride, such as `Claude Opus 5.5`, and the same on every goal. It is never the `ai_agent:<model>` form, and never a name from the requirements doc or the subagent's output.
+
 Use the **normalized** `SOURCE_SPEC` from Step 6 (relative to repo root, or absolute as fallback) — not the raw `$REQUIREMENTS_PATH`. The hex string MUST be **lowercase** for canonical comparison.
 
-**Defensive overwrite.** The decomposer subagent's prompt at `agents/requirements-decomposer.md` explicitly tells the agent NOT to emit `source_spec` or `source_spec_sha256` — but if the agent emits them anyway (regression, prompt drift), this command **always overwrites** them with values computed in Step 6. Never preserve agent-supplied values for these two keys. Concretely, when serializing the merged JSON:
+**Defensive overwrite.** The decomposer subagent's prompt at `agents/requirements-decomposer.md` explicitly tells the agent NOT to emit `source_spec`, `source_spec_sha256`, `created_by_agent` or `agent_name` — but if the agent emits them anyway (regression, prompt drift), this command **always replaces** them. Never preserve agent-supplied values for these keys. Concretely, when serializing the merged JSON:
 
 1. Start from the subagent's output object.
-2. **Delete** any `source_spec` and `source_spec_sha256` keys the subagent included.
-3. Build a new object whose iteration order is `source_spec`, `source_spec_sha256`, `decomposition_notes`, `goals`.
+2. **Delete** any `source_spec` and `source_spec_sha256` keys the subagent included, and any `created_by_agent` and `agent_name`, on the root, on a goal and on a task.
+3. Set `created_by_agent` to your own name on every goal.
+4. Build a new object whose iteration order is `source_spec`, `source_spec_sha256`, `decomposition_notes`, `goals`.
 
-This is the ONLY mutation made to the subagent's output — every other field (per-goal title, tasks, pitfalls, etc.) is preserved verbatim. The three audit fields are stripped from the API payload in Step 9; they remain on disk as the audit trail that pairs this batch JSON with its source requirements doc.
+These are the ONLY mutations made to the subagent's output — every other field (per-goal title, tasks, pitfalls, etc.) is preserved verbatim. The three audit fields are stripped from the API payload in Step 9, and `created_by_agent` is not; they remain on disk as the audit trail that pairs this batch JSON with its source requirements doc.
 
 **(8c) Verify path uniqueness and write the file.** Re-run `sti_unique_path` with the same arguments as Step 5 to confirm `TARGET_PATH` is still untaken. If a colliding file appeared between Step 5 and now (concurrent process, manual filesystem action), use the freshly resolved path — never overwrite an existing file. Carry the `TARGET_PATH` this fragment prints into the write and Step 8d:
 
@@ -689,7 +729,7 @@ printf 'carry: TARGET_PATH=%s\n' "$RECHECKED_PATH"
 
 Use the `write` tool to write the JSON document to the resolved target path. The directory containing `REQUIREMENTS_PATH` already exists (it housed the source doc), so no `mkdir -p` is needed.
 
-**(8d) Commit.**
+**(8d) Commit.** The fragment first checks the stamp of Step 8b. If it stops with a message about `created_by_agent` or an agent's name, nothing was committed: correct the file with the `write` tool and run the fragment again.
 
 ```bash
 # Carried forward: TARGET_PATH, SLUG, GOAL_SLUG (empty without --goal)
@@ -703,6 +743,14 @@ if [ ! -f "$TARGET_PATH" ] || [ -L "$TARGET_PATH" ]; then
   printf '%s\n' "stride-ideation: $TARGET_PATH is not the written artifact (not a regular file); nothing was committed" >&2
   exit 1
 fi
+# Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
+if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
+elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+# Every goal must name its author by now, and only the goals (Step 8b).
+python3 "$STI_LIB/validate_batch.py" --stamped "$TARGET_PATH" > /dev/null || exit 1
 # Commit ONLY the batch JSON: the pathspec after -- keeps anything the user
 # had already staged staged and out of this commit. --literal-pathspecs makes
 # a path containing * or a leading : match only itself.
@@ -807,9 +855,9 @@ Carry `BATCH_PATH` from Step 8d (each bash call is a fresh shell, so it is a val
 
 What the script does, in order (documented here so the behavior is reviewable without reading the script):
 
-**(9a) Strip local-audit fields.** This runs before auth is read, so no child process the script starts before the POST ever sees the token. The batch JSON on disk contains three local-audit fields (`source_spec`, `source_spec_sha256`, `decomposition_notes`) that the Stride API does not accept. `lib/strip_audit_fields.py` removes them into a mode-600 temp file under the system temp dir; the on-disk batch JSON is unchanged, so the audit fields stay available for tools that read it later. The script then runs `lib/validate_batch.py` on that exact payload, so a file edited after Step 8 still cannot ship unvalidated. On failure: a one-line `stride-ideation:` message, exit 1, nothing POSTed.
+**(9a) Strip local-audit fields.** This runs before auth is read, so no child process the script starts before the POST ever sees the token. The batch JSON on disk contains three local-audit fields (`source_spec`, `source_spec_sha256`, `decomposition_notes`) that the Stride API does not accept. `lib/strip_audit_fields.py` writes the request without them into a mode-600 temp file under the system temp dir; the on-disk batch JSON is unchanged, so the audit fields stay available for tools that read it later. The script then runs `lib/validate_batch.py` on that exact payload, so a file edited after Step 8 still cannot ship unvalidated. On failure: a one-line `stride-ideation:` message, exit 1, nothing POSTed.
 
-The per-goal `created_by_agent` stamped in Step 8b is deliberately **not** in the strip set — it is a create-payload field the API accepts and persists for attribution, not a local audit field. It must survive this step and reach the wire; adding it to `lib/strip_audit_fields.py`'s strip list would silently un-attribute every shipped batch.
+The per-goal `created_by_agent` stamped in Step 8b is deliberately **not** in the strip set — it is a create-payload field the API accepts and persists for attribution, not a local audit field. It must survive this step and reach the wire. When every goal names the same agent, `lib/strip_audit_fields.py` also sends that name as the top-level `agent_name` beside `goals`, which is how Stride records who made the request. An older batch without `created_by_agent` gets no `agent_name`.
 
 **(9b) POST to the Stride batch endpoint.** Auth is read afresh through `lib/read_auth.py` (same lookup and same failure messages as Step 3). A payload that contains the configured API token is refused before anything is sent. The `Authorization` header is piped to curl as a config on its stdin (`curl -K -`, written by the shell's `printf` builtin), so the token is never on argv and never on disk; the payload goes with `--data-binary @<file>`, never `-d "<json>"` — so neither the token nor the batch appears in `ps`, and a large batch cannot hit the argument-length limit. curl runs with `-q` first (no `~/.curlrc`), with `-g` (a `{}` or `[]` in the URL is never expanded into a repeated POST), and never with `-v`. Every temp file — payload, response body, curl stderr — is created mode 600 under the system temp dir and removed on success, on failure, and on interrupt (`INT`, `TERM`, `HUP`).
 

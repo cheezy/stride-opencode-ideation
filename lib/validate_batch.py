@@ -26,8 +26,8 @@ The named error variants, in the order they are looked for:
                               message names the key and the file, not the
                               value. The Stride token is ship.sh's own check.
   (b) wrong_root_key        - root has 'tasks' (instead of, or alongside,
-                              'goals') or any key other than 'goals' and
-                              the local audit fields
+                              'goals') or any key other than 'goals', the
+                              agent's name and the local audit fields
   (c) empty_goals           - 'goals' is missing, not an array, or empty
   (d) goal_missing_field    - a goal entry lacks title, type, or tasks, or a
                               task is not an object with a non-empty string
@@ -36,11 +36,16 @@ The named error variants, in the order they are looked for:
                               array slot that does not exist OR points to a
                               task at or after the referencing task's own
                               position (forward reference)
-  (g) length_limit          - the title of a goal or task, or an entry of its
-                              security_considerations, has more than 255
-                              characters. The server refuses the whole batch
-                              for one, and has no such limit on pitfalls or
-                              on the notes of key_files.
+  (g) length_limit          - the title of a goal or task, its
+                              created_by_agent, an entry of its
+                              security_considerations, or agent_name, has
+                              more than 255 characters. The server refuses
+                              the whole batch for one, and has no such limit
+                              on pitfalls or on the notes of key_files.
+
+With --stamped, for the file that /stridify wrote in Step 8c, it also fails
+unless every goal names the same agent in created_by_agent and nothing else in
+the batch names one.
 
 The warnings, which never change the exit code:
 
@@ -82,6 +87,9 @@ SECRET_SHAPE = re.compile(
 PLAIN = re.compile(r"\D{1,40}|.{0,11}")
 
 ROOT_KEYS = ("goals", "source_spec", "source_spec_sha256", "decomposition_notes")
+# Where a batch may name the agent besides its goals. ship.sh sends agent_name;
+# created_by_agent means nothing at the root, so it is not sent.
+AUTHOR_KEYS = ("agent_name", "created_by_agent")
 
 # The columns are varchar(255), which counts characters as len() does.
 MAX_LENGTH = 255
@@ -137,15 +145,41 @@ def secret_places(value: Any, place: str = "") -> "Iterator[str]":
 def check_lengths(where: str, item: "dict[str, Any]") -> "None":
     """(g) length_limit, for one goal or task."""
     entries = item.get("security_considerations")
-    limited = [("title", item["title"])]
+    limited = [(name, item.get(name)) for name in ("title", "created_by_agent")]
     if isinstance(entries, list):
         limited += [(f"security_considerations[{i}]", entry) for i, entry in enumerate(entries)]
     for name, value in limited:
-        if isinstance(value, str) and len(value) > MAX_LENGTH:
-            fail(
-                f"{where}.{name} is {len(value)} characters long — Stride "
-                f"takes at most {MAX_LENGTH} there and refuses the whole batch"
-            )
+        check_length(f"{where}.{name}", value)
+
+
+def check_length(where: str, value: Any) -> "None":
+    if isinstance(value, str) and len(value) > MAX_LENGTH:
+        fail(
+            f"{where} is {len(value)} characters long — Stride "
+            f"takes at most {MAX_LENGTH} there and refuses the whole batch"
+        )
+
+
+def check_stamp(doc: "dict[str, Any]") -> "None":
+    """The author that /stridify's Step 8b sets: on every goal, and nowhere else.
+
+    It cannot be added once a goal exists, and a name elsewhere came from the
+    decomposer.
+    """
+    names = [goal.get("created_by_agent") for goal in doc["goals"]]
+    for goal_idx, name in enumerate(names):
+        if not isinstance(name, str) or not name.strip():
+            fail(f"goals[{goal_idx}].created_by_agent holds no name - set it as Step 8b says")
+    if len(set(names)) > 1:
+        fail("the goals name different agents in created_by_agent - set it as Step 8b says")
+    places = [(key, doc, key) for key in AUTHOR_KEYS]
+    for goal_idx, goal in enumerate(doc["goals"]):
+        places.append((f"goals[{goal_idx}].agent_name", goal, "agent_name"))
+        for task_idx, task in enumerate(goal["tasks"]):
+            places += [(f"goals[{goal_idx}].tasks[{task_idx}].{key}", task, key) for key in AUTHOR_KEYS]
+    for where, item, key in places:
+        if key in item:
+            fail(f"{where} names an agent too - only a goal's created_by_agent does, so remove it as Step 8b says")
 
 
 def is_empty(value: Any) -> bool:
@@ -211,7 +245,7 @@ def strings_in(value: Any) -> "Iterator[str]":
             yield from strings_in(item)
 
 
-def validate(path: str) -> "None":
+def validate(path: str, stamped: bool = False) -> "None":
     try:
         with open(path, "r", encoding="utf-8") as fp:
             text = fp.read()
@@ -244,7 +278,7 @@ def validate(path: str) -> "None":
                 )
 
     # (b) wrong_root_key
-    unexpected = ", ".join(shown(key) for key in sorted(doc) if key not in ROOT_KEYS)
+    unexpected = ", ".join(shown(key) for key in sorted(doc) if key not in ROOT_KEYS + AUTHOR_KEYS)
     if "goals" not in doc:
         if "tasks" in doc:
             fail(
@@ -271,7 +305,7 @@ def validate(path: str) -> "None":
     if unexpected:
         fail(
             f"root has unexpected key(s) alongside 'goals': {unexpected} — a "
-            f"batch root holds only 'goals' and the local audit fields "
+            f"batch root holds only 'goals', 'agent_name' and the local audit fields "
             f"{', '.join(ROOT_KEYS[1:])}"
         )
 
@@ -383,6 +417,11 @@ def validate(path: str) -> "None":
         check_lengths(f"goals[{goal_idx}]", goal)
         for task_idx, task in enumerate(goal["tasks"]):
             check_lengths(f"goals[{goal_idx}].tasks[{task_idx}]", task)
+    # Last: ship.sh copies it from the goals, which are what the file holds.
+    check_length("agent_name", doc.get("agent_name"))
+
+    if stamped:
+        check_stamp(doc)
 
     # All checks passed. Only warnings from here on.
     for place in secret_places(doc):
@@ -401,12 +440,14 @@ def validate(path: str) -> "None":
 
 
 def main(argv: "list[str]") -> "None":
-    if len(argv) != 2:
+    stamped = argv[1:2] == ["--stamped"]
+    paths = argv[2:] if stamped else argv[1:]
+    if len(paths) != 1:
         sys.stderr.write(
-            "usage: validate_batch.py <path-to-stride-batch.json>\n"
+            "usage: validate_batch.py [--stamped] <path-to-stride-batch.json>\n"
         )
         sys.exit(2)
-    validate(argv[1])
+    validate(paths[0], stamped)
 
 
 if __name__ == "__main__":

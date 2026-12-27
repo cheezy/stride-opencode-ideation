@@ -32,6 +32,9 @@ function Fail([string]$msg, [string]$detail = '') {
     Write-Host "  FAIL  $msg"
     if ($detail) { Write-Host "        $detail" }
 }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
 function Check([string]$name, [bool]$cond, [string]$detail = '') {
     if ($cond) { Pass $name } else { Fail $name $detail }
 }

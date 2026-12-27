@@ -28,6 +28,9 @@ function Fail([string]$msg, [string]$detail = '') {
     Write-Host "  FAIL  $msg"
     if ($detail) { Write-Host "        $detail" }
 }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
 
 if (-not (Test-Path (Join-Path $Commands 'ideate.md'))) {
     Write-Host 'SKIP  commands/ not found beside lib/ (run this from a checkout)'

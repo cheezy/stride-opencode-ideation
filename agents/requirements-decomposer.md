@@ -194,6 +194,7 @@ Each row is an object:
 The calling command (`/stridify`) and the Stride API enforce strict allow-lists. Do not include any of the following in your output:
 
 - **`source_spec`** and **`source_spec_sha256`** — the calling command stamps these at the JSON root after you return. If you emit them, the orchestrator overwrites them.
+- **`created_by_agent`** and **`agent_name`** — the calling command names the author itself. If you emit them, it replaces them.
 - **`identifier`** (W-/D-/G-prefixed strings) — auto-generated server-side. Specifying one fails the batch.
 - **`status`**, **`position`**, **`claimed_at`**, **`claim_expires_at`** on a goal or a task — workflow-managed fields the server controls. This is about the goal and the task themselves: each row of a `behaviour_test_matrix` keeps its own `status` and `position`, and `verification_steps` and `key_files` keep their `position`.
 - **`completed_at`**, **`completed_by_*`**, **`completion_summary`**, **`actual_complexity`**, **`actual_files_changed`**, **`time_spent_minutes`** — actuals recorded at task completion.

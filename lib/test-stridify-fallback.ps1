@@ -29,6 +29,9 @@ function Fail([string]$msg, [string]$detail = '') {
     Write-Host "  FAIL  $msg"
     if ($detail) { Write-Host "        $detail" }
 }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
 
 Write-Host 'test-stridify-fallback.ps1 — exercises the Step 7.5 retry-exhaustion fallback'
 Write-Host ''

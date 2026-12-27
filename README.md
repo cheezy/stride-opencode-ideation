@@ -140,6 +140,8 @@ There is **no `"plugin"` step** — this bundle ships no TypeScript plugin.
 
 Add `.stride_auth.md` to your `.gitignore` — it holds a secret token. The bundled `.gitignore` already excludes it. `/ideate` needs no credentials.
 
+Both commands commit what they write, so start OpenCode in a git repository or in one of its subfolders; anywhere else they say so before their first question and stop. Their scratch files go into `.stride/`, which keeps itself out of git with a `.gitignore` of its own; your project's `.gitignore` is not changed.
+
 ## Commands
 
 Both commands work in OpenCode 1 and OpenCode 2. OpenCode 2 runs their agents in the background: the command says that the agent is working and stops, and goes on by itself when the agent's answer comes. You can type something else in the meantime.
@@ -157,7 +159,7 @@ Profiles: `lean` (default — no profile-specific additions; runs the shared cor
 
 ### /stridify
 
-Validates the requirements doc's seven sections, preflights `.stride_auth.md`, and dispatches the `requirements-decomposer` agent to produce a Stride batch JSON. It stamps `source_spec` + `source_spec_sha256` at the JSON root for audit, writes and commits a timestamped sibling batch JSON, strips the audit fields from the POST payload, then POSTs to `/api/tasks/batch` and renders the created G/W identifiers.
+Validates the requirements doc's seven sections, preflights `.stride_auth.md`, and dispatches the `requirements-decomposer` agent to produce a Stride batch JSON. It stamps `source_spec` + `source_spec_sha256` at the JSON root for audit, puts the running agent's name on each goal for the board to show as its author, writes and commits a timestamped sibling batch JSON, strips the audit fields from the POST payload, then POSTs to `/api/tasks/batch` and renders the created G/W identifiers.
 
 #### Resilience model
 
@@ -211,7 +213,7 @@ bun test ./test/host      # the tests of the host test's own parts, without Open
 
 It needs [Bun](https://bun.sh), `git`, `curl`, `python3`, `zsh`, and `unzip` and `lsof` on macOS or `tar` on Linux. It exits with 0 only when every case passed in both versions.
 
-- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, a decomposer that ends with an error, one that answers without JSON, a harmless shell mark in the arguments of each command, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question. It checks that each start of an agent gives exactly one agent, and that in OpenCode 2 its answer comes in the later message that the commands describe. In each case that starts an agent, the agent first tries to read secret files and OpenCode's saved tool output, run a command, write a file and start another agent; its document names secret files with `@`, and one of the projects has settings that allow everything.
+- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, a decomposer that ends with an error, one that answers without JSON, a harmless shell mark in the arguments of each command, each command in a folder that is not a git repository, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question. It checks that each start of an agent gives exactly one agent, and that in OpenCode 2 its answer comes in the later message that the commands describe. In each case that starts an agent, the agent first tries to read secret files and OpenCode's saved tool output, run a command, write a file and start another agent; its document names secret files with `@`, and one of the projects has settings that allow everything.
 - **What it downloads.** The two pinned OpenCode releases, about 180 MB together, from OpenCode's GitHub releases, into a temporary folder. Each is checked against its pinned checksum before it is unpacked. To download them only once, save them as `<folder>/<version>/<file name>` (the run prints the names and addresses) and name the folder:
 
   ```bash

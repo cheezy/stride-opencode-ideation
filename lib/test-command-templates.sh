@@ -709,6 +709,45 @@ expect_rc() { if [ "$RC" = "$2" ]; then ok "$1"; else no "$1" "rc=$RC want $2; s
 expect_eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "got [$2] want [$3]"; fi; }
 expect_has() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"; else no "$1" "missing [$3] in: $(printf '%s' "$2" | head -c 300)"; fi; }
 
+# stamp <batch> <out> [<python>] — Step 8b's author on every goal of a batch,
+# and then one more change to it.
+stamp() {
+  python3 -c 'import json,sys
+b = json.load(open(sys.argv[1]))
+for goal in b["goals"]: goal["created_by_agent"] = "Test Agent"
+exec(sys.argv[3])
+json.dump(b, open(sys.argv[2], "w"), indent=2)' "$1" "$2" "${3:-pass}"
+}
+
+# --- Step 1 of both commands: is there a repository? ----------------------------
+
+printf '\nBoth commands stop before the first question without a git repository\n'
+ANY="$TMP/any repo"
+mkdir -p "$TMP/no repo" "$ANY/sub folder"
+git init -q --bare "$TMP/bare repo"
+git -C "$ANY" init -q
+for f in ideate stridify; do
+  RUN_DIR="$ANY" run_frag "$f-step1-1.sh"
+  expect_eq "$f Step 1: a new repository without a commit passes, without a word" "$RC [$OUT$ERR]" "0 []"
+done
+git -C "$ANY" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+git -C "$ANY" worktree add -q --detach "$TMP/linked tree"
+for f in ideate stridify; do
+  for where in "no repo" "bare repo" "any repo/.git"; do
+    RUN_DIR="$TMP/$where" run_frag "$f-step1-1.sh"
+    expect_rc "$f Step 1: stops in '$where'" 1
+    expect_eq "$f Step 1: gives one message in '$where'" "$OUT$(printf '%s\n' "$ERR" | wc -l | tr -d ' ')" "1"
+    expect_has "$f Step 1: names the command and what to do in '$where'" "$ERR" "stride-ideation: /$f commits the"
+    expect_has "$f Step 1: names git init in '$where'" "$ERR" "or run git init here first, then run /$f again."
+  done
+  for where in "any repo" "any repo/sub folder" "linked tree"; do
+    RUN_DIR="$TMP/$where" run_frag "$f-step1-1.sh"
+    expect_eq "$f Step 1: passes in '$where', without a word" "$RC [$OUT$ERR]" "0 []"
+  done
+  expect_eq "$f Step 1: the check is the command's first block" "$(grep -A 3 -m 1 '^ *```bash$' "$BUNDLE/commands/$f.md" | grep -c 'is-inside-work-tree')" "1"
+done
+expect_eq "Step 1 makes nothing in a folder without a repository" "$(ls -A "$TMP/no repo")" ""
+
 # --- /ideate, fresh session -----------------------------------------------------
 
 printf '\n/ideate fragments, fresh session, each in a brand-new shell\n'
@@ -891,28 +930,40 @@ expect_eq "stridify Step 7.5a: STI_LIB is the absolute project install" "${CARRY
 
 mkdir -p "$PROJ/.stride"
 cp "$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$PROJ/.stride/stridify-subagent-output.json"
-run_frag stridify-step8-1.sh
+run_frag stridify-step8-2.sh
 expect_rc "stridify Step 8a: validates the scratch file" 0
 printf '{"tasks": []}' > "$PROJ/.stride/stridify-subagent-output.json"
-run_frag stridify-step8-1.sh
+run_frag stridify-step8-2.sh
 expect_rc "stridify Step 8a: rejects an invalid batch" 1
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["goals"][0]["tasks"][0]["description"]="token: stride_dev_TEMPLATES_TEST_0000"; json.dump(d, open(sys.argv[2], "w"))' "$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$PROJ/.stride/stridify-subagent-output.json"
-run_frag stridify-step8-1.sh
+run_frag stridify-step8-2.sh
 expect_rc "stridify Step 8a: refuses decomposer output carrying the API token" 1
 if printf '%s' "$OUT$ERR" | grep -qF 'stride_dev_TEMPLATES_TEST_0000'; then no "stridify Step 8a: the refused token is never printed"; else ok "stridify Step 8a: the refused token is never printed"; fi
 
 BATCH="docs/ideation/2026-05-12T120000-dark-mode-toggle-stride-batch.json"
-run_frag stridify-step8-2.sh "REQUIREMENTS_PATH=$REQ" "SOURCE_TS=2026-05-12T120000" "SLUG_FOR_PATH=dark-mode-toggle" "TARGET_PATH=$BATCH"
+run_frag stridify-step8-3.sh "REQUIREMENTS_PATH=$REQ" "SOURCE_TS=2026-05-12T120000" "SLUG_FOR_PATH=dark-mode-toggle" "TARGET_PATH=$BATCH"
 expect_rc "stridify Step 8c: runs" 0
 expect_eq "stridify Step 8c: keeps an untaken TARGET_PATH" "${CARRY_TARGET_PATH:-}" "$BATCH"
 printf '{}' > "$PROJ/$BATCH"
-run_frag stridify-step8-2.sh "REQUIREMENTS_PATH=$REQ" "SOURCE_TS=2026-05-12T120000" "SLUG_FOR_PATH=dark-mode-toggle" "TARGET_PATH=$BATCH"
+run_frag stridify-step8-3.sh "REQUIREMENTS_PATH=$REQ" "SOURCE_TS=2026-05-12T120000" "SLUG_FOR_PATH=dark-mode-toggle" "TARGET_PATH=$BATCH"
 expect_rc "stridify Step 8c: runs when TARGET_PATH was taken" 0
 expect_eq "stridify Step 8c: moves to a fresh path when TARGET_PATH was taken" "${CARRY_TARGET_PATH:-}" "docs/ideation/2026-05-12T120000-dark-mode-toggle-stride-batch-2.json"
 expect_eq "stridify Step 8c: never touches the existing file" "$(cat "$PROJ/$BATCH")" "{}"
 rm -f "$PROJ/$BATCH"
-cp "$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$PROJ/$BATCH"
-run_frag stridify-step8-3.sh "TARGET_PATH=$BATCH" "SLUG=dark-mode-toggle" "GOAL_SLUG="
+FIXTURE_BATCH="$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json"
+HEAD_BEFORE="$(git -C "$PROJ" rev-parse HEAD)"
+# refuses_stamp <what is wrong> <message> <python>
+refuses_stamp() {
+  stamp "$FIXTURE_BATCH" "$PROJ/$BATCH" "$3"
+  run_frag stridify-step8-4.sh "TARGET_PATH=$BATCH" "SLUG=dark-mode-toggle" "GOAL_SLUG="
+  expect_eq "stridify Step 8d: commits nothing when $1" "$RC $(git -C "$PROJ" rev-parse HEAD) $(git -C "$PROJ" ls-files -- "$BATCH")" "1 $HEAD_BEFORE "
+  expect_has "stridify Step 8d: says so when $1" "$ERR" "$2"
+}
+refuses_stamp "a goal has no author" "goals[0].created_by_agent holds no name" 'del b["goals"][0]["created_by_agent"]'
+refuses_stamp "a task names one" "goals[0].tasks[1].created_by_agent names an agent too" 'b["goals"][0]["tasks"][1]["created_by_agent"] = "Other"'
+refuses_stamp "the root names one" "agent_name names an agent too" 'b["agent_name"] = "Test Agent"'
+stamp "$FIXTURE_BATCH" "$PROJ/$BATCH"
+run_frag stridify-step8-4.sh "TARGET_PATH=$BATCH" "SLUG=dark-mode-toggle" "GOAL_SLUG="
 expect_rc "stridify Step 8d: commits" 0
 expect_eq "stridify Step 8d: commit subject" "$(git -C "$PROJ" log -1 --format=%s)" "stride-ideation: decomposition for dark-mode-toggle"
 expect_eq "stridify Step 8d: carries BATCH_PATH" "${CARRY_BATCH_PATH:-}" "$BATCH"
@@ -946,7 +997,7 @@ run_frag stridify-step6-1.sh "REQUIREMENTS_PATH=$SPACED"
 expect_eq "spaces: Step 6 SOURCE_SHA" "${CARRY_SOURCE_SHA:-}" "$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$PROJ/$SPACED")"
 run_frag stridify-step6-2.sh "REQUIREMENTS_PATH=$SPACED"
 expect_eq "spaces: Step 6 SOURCE_SPEC" "${CARRY_SOURCE_SPEC:-}" "$SPACED"
-run_frag stridify-step8-2.sh "REQUIREMENTS_PATH=$SPACED" "SOURCE_TS=2026-05-13T090000" "SLUG_FOR_PATH=spaced-out" "TARGET_PATH=docs/my ideas/2026-05-13T090000-spaced-out-stride-batch.json"
+run_frag stridify-step8-3.sh "REQUIREMENTS_PATH=$SPACED" "SOURCE_TS=2026-05-13T090000" "SLUG_FOR_PATH=spaced-out" "TARGET_PATH=docs/my ideas/2026-05-13T090000-spaced-out-stride-batch.json"
 expect_rc "spaces: Step 8c runs" 0
 expect_eq "spaces: Step 8c keeps the path" "${CARRY_TARGET_PATH:-}" "docs/my ideas/2026-05-13T090000-spaced-out-stride-batch.json"
 
@@ -993,13 +1044,15 @@ stridify_chain() { # stridify_chain <label> <timestamp> <--goal value> <expected
     run_frag stridify-step7-2.sh "REQUIREMENTS_PATH=$doc" "GOAL_INDEX=$index"
     expect_has "$label: Step 7e scopes the document" "$OUT" "Scoped to a single surface"
   fi
-  cp "$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$PROJ/.stride/stridify-subagent-output.json"
   run_frag stridify-step8-1.sh
+  expect_eq "$label: Step 8a makes the scratch folder" "$RC [$OUT$ERR]" "0 []"
+  cp "$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$PROJ/.stride/stridify-subagent-output.json"
+  run_frag stridify-step8-2.sh
   expect_rc "$label: Step 8a validates" 0
-  run_frag stridify-step8-2.sh "REQUIREMENTS_PATH=$doc" "SOURCE_TS=$ts" "SLUG_FOR_PATH=$for_path" "TARGET_PATH=$target"
+  run_frag stridify-step8-3.sh "REQUIREMENTS_PATH=$doc" "SOURCE_TS=$ts" "SLUG_FOR_PATH=$for_path" "TARGET_PATH=$target"
   target="${CARRY_TARGET_PATH:-}"
-  cp "$PROJ/.stride/stridify-subagent-output.json" "$PROJ/$target"
-  run_frag stridify-step8-3.sh "TARGET_PATH=$target" "SLUG=$slug" "GOAL_SLUG=$goal_slug"
+  stamp "$PROJ/.stride/stridify-subagent-output.json" "$PROJ/$target"
+  run_frag stridify-step8-4.sh "TARGET_PATH=$target" "SLUG=$slug" "GOAL_SLUG=$goal_slug"
   batch="${CARRY_BATCH_PATH:-}"
   expect_rc "$label: Step 8d commits" 0
   expect_eq "$label: the commit holds only the batch" "$(git -C "$PROJ" -c core.quotePath=false show -z --name-only --format= HEAD | tr -d '\0')" "$target"
@@ -1043,6 +1096,73 @@ if [ ! -e "$OTHER/SOURCED" ]; then ok "resolver: never sources a user project's 
 
 RUN_DIR="$BUNDLE" run_frag ideate-step3-1.sh "CONTINUE_PATH=" "TOPIC=From the checkout"
 expect_eq "resolver: a stride-opencode-ideation checkout uses its own lib/" "${CARRY_SLUG:-}" "from-the-checkout"
+
+# --- /stridify Step 8a: the scratch folder --------------------------------------
+
+# It runs before the agent's answer is written, so a refusal keeps that answer
+# out of git and out of any other folder.
+printf '\n/stridify keeps its scratch file out of git\n'
+SCRATCH=".stride/stridify-subagent-output.json"
+# scratch_repo <name> — a repository without an install; the helpers are global.
+scratch_repo() {
+  S="$TMP/scratch $1"
+  mkdir -p "$S"
+  git -C "$S" init -q
+}
+run_scratch() { RUN_DIR="${1:-$S}" RUN_HOME="$GLOBAL_HOME" run_frag stridify-step8-1.sh; }
+unseen() { git -C "$S" status --porcelain --untracked-files=all; }
+
+scratch_repo "plain"
+run_scratch
+expect_eq "Step 8a: runs without a word in a project with no .gitignore" "$RC [$OUT$ERR]" "0 []"
+printf '{}' > "$S/$SCRATCH"
+expect_eq "Step 8a: git status shows nothing in a project with no .gitignore" "$(unseen)" ""
+run_scratch
+expect_eq "Step 8a: a second run keeps the file" "$RC $(cat "$S/$SCRATCH")" "0 {}"
+
+scratch_repo "own ignore"
+printf '*.log\n' > "$S/.gitignore"
+git -C "$S" add .gitignore
+run_scratch
+printf '{}' > "$S/$SCRATCH"
+expect_eq "Step 8a: git status shows nothing new beside the project's own .gitignore" "$RC $(unseen)" "0 A  .gitignore"
+expect_eq "Step 8a: the project's own .gitignore is not changed" "$(cat "$S/.gitignore")" "*.log"
+
+scratch_repo "sub folder"
+mkdir -p "$S/app"
+run_scratch "$S/app"
+printf '{}' > "$S/app/$SCRATCH"
+expect_eq "Step 8a: git status shows nothing after a run in a subfolder" "$RC $(unseen)" "0 "
+
+# refuses_scratch <what> <message>
+refuses_scratch() {
+  run_scratch
+  expect_rc "Step 8a: stops when $1" 1
+  expect_has "Step 8a: says why when $1" "$ERR" "$2"
+}
+scratch_repo "symlink"
+mkdir -p "$TMP/elsewhere"
+ln -s "$TMP/elsewhere" "$S/.stride"
+refuses_scratch ".stride is a symlink" "refusing a symlinked scratch directory"
+expect_eq "Step 8a: writes nothing where the symlink leads" "$(ls -A "$TMP/elsewhere")" ""
+
+scratch_repo "plain file"
+printf 'mine\n' > "$S/.stride"
+refuses_scratch ".stride is a plain file" "cannot create scratch directory: .stride"
+expect_eq "Step 8a: keeps a plain file named .stride" "$(cat "$S/.stride")" "mine"
+
+scratch_repo "included again"
+mkdir -p "$S/.stride"
+printf '*\n!*.json\n' > "$S/.stride/.gitignore"
+refuses_scratch "the project's own .stride/.gitignore includes JSON files again" "git would not ignore $SCRATCH"
+expect_eq "Step 8a: keeps the project's own .stride/.gitignore" "$(cat "$S/.stride/.gitignore")" "$(printf '*\n!*.json')"
+
+scratch_repo "tracked"
+mkdir -p "$S/.stride"
+printf 'old' > "$S/$SCRATCH"
+git -C "$S" add "$SCRATCH"
+refuses_scratch "git already tracks the file" "it is already tracked"
+expect_eq "Step 8a: keeps the tracked file" "$(cat "$S/$SCRATCH")" "old"
 
 # --- the same tests in zsh -------------------------------------------------
 

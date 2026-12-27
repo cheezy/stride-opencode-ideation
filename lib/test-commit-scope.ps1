@@ -25,6 +25,9 @@ function Fail([string]$msg, [string]$detail = '') {
     Write-Host "  FAIL  $msg"
     if ($detail) { Write-Host "        $detail" }
 }
+# An error that nothing catches ends the block it is in; without this the
+# suite would still report success with the rest of its tests never run.
+trap { Fail 'the suite stopped early' "$_"; continue }
 function Assert-Equal([string]$name, [string]$actual, [string]$expected) {
     if ($expected -ceq $actual) { Pass $name } else { Fail $name "got [$actual] want [$expected]" }
 }
@@ -133,12 +136,14 @@ try {
     Assert-Equal 'not-a-file: a directory TARGET_PATH stops the fragment' "$Rc" '1'
     Assert-Equal 'not-a-file: nothing is committed' (& git -C $r rev-parse HEAD) $headBefore
 
+    # The smallest batch that passes the fragment's check of Step 8b's stamp.
+    $stamped = '{"goals": [{"title": "G", "type": "goal", "created_by_agent": "Test Agent", "tasks": [{"title": "T", "type": "work"}]}]}'
     Write-Host ''
     Write-Host '/stridify Step 8d with unrelated work already staged and spaces in the path'
     $r = New-Repo 'stridify'
     $batch = 'docs/my ideas/2026-05-12T120000-dark-mode-kanban-app-stride-batch.json'
     New-Item -ItemType Directory -Force -Path (J (J $r 'docs') 'my ideas') | Out-Null
-    Set-Content -LiteralPath (J $r $batch) -Value '{"goals": []}'
+    Set-Content -LiteralPath (J $r $batch) -Value $stamped
     Invoke-Fragment $r $stridify @{ TARGET_PATH = $batch; SLUG = 'dark-mode'; GOAL_SLUG = 'kanban-app' }
     Assert-Equal 'stridify: the commit succeeds' "$Rc" '0'
     Assert-Equal 'stridify: the commit contains only the batch JSON' (Committed $r) $batch
@@ -154,7 +159,7 @@ try {
     $r = New-Repo 'magic'
     $batch = 'docs/*-stride-batch.json'
     New-Item -ItemType Directory -Force -Path (J $r 'docs') | Out-Null
-    [System.IO.File]::WriteAllText((J (J $r 'docs') '*-stride-batch.json'), "{`"goals`": []}`n")
+    [System.IO.File]::WriteAllText((J (J $r 'docs') '*-stride-batch.json'), "$stamped`n")
     Set-Content -LiteralPath (J (J $r 'docs') 'decoy-stride-batch.json') -Value 'decoy'
     Invoke-Fragment $r $stridify @{ TARGET_PATH = $batch; SLUG = 'dark-mode'; GOAL_SLUG = '' }
     Assert-Equal 'magic: the commit succeeds' "$Rc" '0'

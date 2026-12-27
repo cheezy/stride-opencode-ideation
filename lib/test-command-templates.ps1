@@ -37,7 +37,7 @@ if (-not (Test-Path (Join-Path $Commands 'ideate.md'))) {
 
 $ResolverFirst = '# Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.'
 $Rule          = '**Every bash call is a fresh shell.**'
-$AlwaysSet     = @('HOME', 'STI_ROOT', 'STI_LIB')
+$AlwaysSet     = @('HOME', 'ZSH_VERSION', 'STI_ROOT', 'STI_LIB')
 # OpenCode's @-reference pattern for command templates (1.16); a match naming
 # one of this bundle's agents becomes an agent call at expansion time.
 $FileRef       = '(?<![\w`])@(\.?[^\s`,.]*(?:\.[^\s`,.]+)*)'

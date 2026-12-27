@@ -43,6 +43,12 @@
 # All non-error output is written to stdout. Errors go to stderr with a
 # non-zero exit code. Source this file, or call functions directly via:
 #   bash -c '. lib/draft.sh; sti_draft_path .stride 2026-05-12T103000 foo'
+#
+# zsh as well as bash: OpenCode runs commands in the person's own shell, which
+# is zsh on a Mac, so everything here must work in both. Never name a variable
+# after one zsh treats specially (`path` is tied to PATH, `status` is
+# read-only, `argv` is the arguments), and print values with printf, because
+# zsh's echo expands backslashes. lib/test-command-templates.sh checks both.
 
 set -u
 
@@ -62,6 +68,12 @@ sti_draft_find() {
   # of session timestamp. Returns its path on stdout, or non-zero (no stdout)
   # when the directory is absent or no non-empty draft matches. Empty draft
   # files are ignored so a zero-length scratch never triggers a resume offer.
+  #
+  # zsh stops on a glob that matches nothing. Inside this function only, keep
+  # the pattern as text, as bash does, and let the loop's guard skip it. One
+  # option and not `emulate`, which would also change how a person's own git
+  # wrapper runs when it is called from here.
+  [ -z "${ZSH_VERSION:-}" ] || setopt local_options no_nomatch
   local dir="${1:-}"
   local slug="${2:-}"
   if [ -z "$dir" ] || [ -z "$slug" ]; then
@@ -86,9 +98,10 @@ sti_draft_find() {
     if [ "$in_git" = 1 ] && ! git -C "$dir" check-ignore -q -- "$(basename "$f")" 2>/dev/null; then
       continue
     fi
-    # Bash expands globs in collation order, but compare explicitly so the
-    # "latest ISO timestamp wins" contract does not depend on locale ordering.
-    if [ -z "$latest" ] || [ "$f" \> "$latest" ]; then
+    # Compare explicitly rather than rely on the order the glob expands in.
+    # [[ ]], because zsh's [ has no string comparison: it reports an error,
+    # which left the oldest draft as the answer.
+    if [ -z "$latest" ] || [[ "$f" > "$latest" ]]; then
       latest="$f"
     fi
   done
@@ -118,26 +131,26 @@ sti_scratch_dir() {
     return 1
   fi
   case "$name" in
-    */*) echo "sti_scratch_dir: <name> must be a file name, not a path: $name" >&2; return 1 ;;
+    */*) printf '%s\n' "sti_scratch_dir: <name> must be a file name, not a path: $name" >&2; return 1 ;;
   esac
   dir="${dir%/}"
   if [ -L "$dir" ]; then
-    echo "sti_scratch_dir: refusing a symlinked scratch directory: $dir" >&2
+    printf '%s\n' "sti_scratch_dir: refusing a symlinked scratch directory: $dir" >&2
     return 1
   fi
   if ! mkdir -p "$dir" 2>/dev/null; then
-    echo "sti_scratch_dir: cannot create scratch directory: $dir" >&2
+    printf '%s\n' "sti_scratch_dir: cannot create scratch directory: $dir" >&2
     return 1
   fi
   if [ "$(basename "$dir")" = ".stride" ] && [ ! -e "$dir/.gitignore" ] && [ ! -L "$dir/.gitignore" ]; then
     if ! printf '*\n' > "$dir/.gitignore" 2>/dev/null; then
-      echo "sti_scratch_dir: cannot write $dir/.gitignore" >&2
+      printf '%s\n' "sti_scratch_dir: cannot write $dir/.gitignore" >&2
       return 1
     fi
   fi
   if git -C "$dir" rev-parse --is-inside-work-tree > /dev/null 2>&1 &&
      ! git -C "$dir" check-ignore -q -- "$name" 2>/dev/null; then
-    echo "sti_scratch_dir: git would not ignore $dir/$name (a .gitignore re-includes it, or it is already tracked); refusing to write a draft there" >&2
+    printf '%s\n' "sti_scratch_dir: git would not ignore $dir/$name (a .gitignore re-includes it, or it is already tracked); refusing to write a draft there" >&2
     return 1
   fi
 }
@@ -149,8 +162,8 @@ sti_draft_save() {
   # stdin, written byte for byte, so arbitrary prose never has to be
   # shell-quoted onto a command line. The only side effects are that one file
   # and the scratch directory (plus its .gitignore).
-  local path="${1:-}"
-  if [ -z "$path" ]; then
+  local draft_file="${1:-}"
+  if [ -z "$draft_file" ]; then
     echo "sti_draft_save: usage: sti_draft_save <path> [<content>]  (content from stdin when omitted)" >&2
     return 1
   fi
@@ -168,44 +181,45 @@ sti_draft_save() {
     content="$(cat; printf '.')"
     content="${content%.}"
   fi
-  sti_scratch_dir "$(dirname "$path")" "$(basename "$path")" || return 1
-  if ! printf '%s' "$content" > "$path" 2>/dev/null; then
-    echo "sti_draft_save: cannot write scratch draft: $path" >&2
+  sti_scratch_dir "$(dirname "$draft_file")" "$(basename "$draft_file")" || return 1
+  # >| so a shell with noclobber set can still save over the last round.
+  if ! printf '%s' "$content" >| "$draft_file" 2>/dev/null; then
+    printf '%s\n' "sti_draft_save: cannot write scratch draft: $draft_file" >&2
     return 1
   fi
 }
 
 sti_draft_load() {
   # Emit the draft content at <path> to stdout. Errors if the file is absent.
-  local path="${1:-}"
-  if [ -z "$path" ]; then
+  local draft_file="${1:-}"
+  if [ -z "$draft_file" ]; then
     echo "sti_draft_load: usage: sti_draft_load <path>" >&2
     return 1
   fi
-  if [ ! -f "$path" ]; then
-    echo "sti_draft_load: no scratch draft at: $path" >&2
+  if [ ! -f "$draft_file" ]; then
+    printf '%s\n' "sti_draft_load: no scratch draft at: $draft_file" >&2
     return 1
   fi
-  cat "$path"
+  cat "$draft_file"
 }
 
 sti_draft_exists() {
   # Predicate: exit 0 if <path> is an existing NON-EMPTY draft, else non-zero.
   # No stdout. A zero-length scratch is treated as "no resumable draft".
-  local path="${1:-}"
-  if [ -z "$path" ]; then
+  local draft_file="${1:-}"
+  if [ -z "$draft_file" ]; then
     echo "sti_draft_exists: usage: sti_draft_exists <path>" >&2
     return 1
   fi
-  [ -s "$path" ]
+  [ -s "$draft_file" ]
 }
 
 sti_draft_clear() {
   # Remove the scratch draft at <path>. Idempotent: no error if already gone.
-  local path="${1:-}"
-  if [ -z "$path" ]; then
+  local draft_file="${1:-}"
+  if [ -z "$draft_file" ]; then
     echo "sti_draft_clear: usage: sti_draft_clear <path>" >&2
     return 1
   fi
-  rm -f "$path"
+  rm -f "$draft_file"
 }

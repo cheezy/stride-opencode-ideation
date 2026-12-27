@@ -10,18 +10,24 @@
 #      helper resolver and the helper source precede every sti_ call, and
 #      every variable read is assigned in the block or named on its
 #      "# Carried forward:" line. Planted bad files prove each rule fires.
+#      Every block, and every helper a block sources, must also work in zsh:
+#      no name zsh treats specially is assigned, and no bash-only feature the
+#      lint knows is used.
 #   2. Expands each template the way OpenCode does and checks it is unchanged.
-#   3. Runs every fragment in `bash --noprofile --norc -u` with only the
+#   3. Runs every fragment in a brand-new shell with nounset on and only the
 #      literal values it is handed, chaining the "carry:" lines it prints,
 #      in a scratch git repo with the helpers installed project-locally.
 #   4. Checks the resolver: project install before global, global alone, a
 #      stride-opencode-ideation checkout, and a refusal (that sources nothing)
 #      for a user's project that merely has its own lib/filename.sh.
 #
-# A PowerShell mirror of the lint lives at lib/test-command-templates.ps1.
+# A PowerShell mirror of the lint lives at lib/test-command-templates.ps1. The
+# zsh rules are only here: the PowerShell commands never run in zsh.
 #
 # Run:
 #   ./lib/test-command-templates.sh
+#
+# Runs the blocks in bash, then again in zsh (lib/both_shells.sh).
 #
 # Exits 0 if all tests pass, non-zero otherwise.
 
@@ -52,6 +58,8 @@ ROOT="$(mktemp -d)"
 # A space in every scratch path, so an unquoted expansion anywhere fails.
 TMP="$ROOT/command templates"
 mkdir -p "$TMP"
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/both_shells.sh"
 
 ok() { PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$1"; }
 no() { FAIL=$(( FAIL + 1 )); printf 'FAIL  %s\n' "$1"; if [ -n "${2:-}" ]; then printf '      %s\n' "$2"; fi; }
@@ -78,7 +86,7 @@ VAR_SET = re.compile(r'(?:^|[\s;(])([A-Z_][A-Z0-9_]*)=')
 READ_VARS = re.compile(r'\bread\s+(?:-r\s+)?([A-Z_][A-Z0-9_ ]*)')
 STI_CALL = re.compile(r'\b(sti_[a-z_]+)\b')
 SOURCE = re.compile(r'^\s*\.\s+"\$STI_LIB/([a-z_]+\.sh)"')
-ALWAYS_SET = {'HOME', 'STI_ROOT', 'STI_LIB'}
+ALWAYS_SET = {'HOME', 'ZSH_VERSION', 'STI_ROOT', 'STI_LIB'}
 # OpenCode's @-reference pattern for command templates (1.16): an @ that does
 # not follow a word character or a backtick. A match naming an agent becomes
 # an agent call at expansion time, before any step runs.
@@ -89,6 +97,81 @@ AGENTS = {a for a in os.environ.get('LINT_AGENTS', '').split(',') if a}
 # Which lib/*.sh defines each sti_ function, from LINT_HELPERS
 # ("name=file,..."), built from the helpers' own definitions.
 HELPERS = dict(kv.split('=', 1) for kv in os.environ.get('LINT_HELPERS', '').split(',') if '=' in kv)
+
+
+# Every name zsh calls special: `path` is tied to PATH, `status` is read-only,
+# `argv` is the arguments, and so on. A test below compares this list with the
+# installed zsh. IFS, OPTIND, OPTARG, HOME, TERM, _ and the locale names (LANG,
+# LC_ALL and so on) are left out on purpose: they mean the same in bash and zsh.
+ZSH_SPECIAL = set('''
+    path PATH cdpath CDPATH fpath FPATH manpath MANPATH mailpath MAILPATH
+    module_path MODULE_PATH fignore FIGNORE psvar PSVAR watch WATCH
+    zsh_eval_context ZSH_EVAL_CONTEXT ZSH_SUBSHELL status pipestatus argv ARGC
+    options functions functions_source aliases galiases saliases builtins
+    commands reswords patchars dis_functions dis_functions_source dis_aliases
+    dis_galiases dis_saliases dis_builtins dis_reswords dis_patchars
+    parameters modules dirstack history historywords jobdirs jobstates
+    jobtexts nameddirs userdirs usergroups funcstack functrace funcfiletrace
+    funcsourcetrace keymaps widgets termcap terminfo prompt PROMPT PROMPT2
+    PROMPT3 PROMPT4 PS1 PS2 PS3 PS4 SPROMPT histchars HISTCHARS HISTCMD
+    HISTSIZE SAVEHIST NULLCMD READNULLCMD WORDCHARS KEYBOARD_HACK FUNCNEST
+    TRY_BLOCK_ERROR TRY_BLOCK_INTERRUPT TTYIDLE UID EUID GID EGID USERNAME
+    PPID SHLVL LINENO LINES COLUMNS RANDOM SECONDS
+'''.split())
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+ASSIGNS = [re.compile(r) for r in (
+    r'(?:^|[\s;(&|{`])([A-Za-z_]\w*)(?:\[[^]]*\])?\+?=',
+    r'\$\{([A-Za-z_]\w*):?=',
+    r'\(\(\s*([A-Za-z_]\w*)\s*(?:\+\+|--|[-+*/%]?=)',
+    r'\(\(\s*(?:\+\+|--)([A-Za-z_]\w*)',
+    r'\bprintf\s+-v\s+[\'"]?([A-Za-z_]\w*)',
+)]
+# These name variables in a list, so they are read with quoted text removed.
+ASSIGN_LISTS = [re.compile(r) for r in (
+    r'\b(?:local|typeset|declare|export|readonly|integer|float|unset)\b([^;&|)]*)',
+    r'\bread\b([^;&|<)]*)',
+    r'\bfor\s+([A-Za-z_]\w*)',
+    r'\bgetopts\s+\S+\s+([A-Za-z_]\w*)',
+)]
+NOT_IN_ZSH = [(re.compile(r), why) for r, why in (
+    (r'\bBASH_[A-Z]+|\bFUNCNAME\b', 'a bash-only variable'),
+    (r'\$\{!', 'bash-only indirect expansion'),
+    (r'\$\{\w+(?:\^|,|@[A-Z])', 'bash-only case or quoting expansion'),
+    (r'\b(?:shopt|mapfile|readarray)\b', 'a bash-only command'),
+    (r'\bread\s+(?:-\w+\s+)*-\w*a', 'read -a, which zsh spells read -A'),
+    (r'(?<!\[)\[ [^]]*\\[<>]', "[ with \\< or \\>, which zsh does not have; use [[ ]]"),
+    (r'\becho\b[^;&|]*\$', 'echo of a value: zsh expands backslashes in it; use printf'),
+)]
+
+
+# The second line of every block. zsh reads a person's start-up file first, so
+# this drops their aliases, functions and hooks before they change a result.
+SHIELD = """[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }"""
+# zsh reads the whole block, aliases included, before it runs that line, so the
+# commands people alias most are written with a backslash in the block itself.
+ALIASABLE = re.compile(r'(?:^|[|;&(]|\bthen|\bif|!)\s*(git|grep|sed|cd) ')
+
+
+def assigned_names(line):
+    names = [n for r in ASSIGNS for n in r.findall(line)]
+    bare = QUOTED.sub('', line)
+    for r in ASSIGN_LISTS:
+        for words in r.findall(bare):
+            names += [w.split('=')[0].split('[')[0] for w in words.split() if not w.startswith('-')]
+    return names
+
+
+def lint_zsh(where, numbered):
+    out = []
+    for n, line in numbered:
+        if line.lstrip().startswith('#'):
+            continue
+        for name in sorted(set(assigned_names(line)) & ZSH_SPECIAL):
+            out.append(f'{where}:{n}: assigns {name}, a name zsh treats specially: {line.strip()}')
+        for r, why in NOT_IN_ZSH:
+            if r.search(line):
+                out.append(f'{where}:{n}: {why}: {line.strip()}')
+    return out
 
 
 def helper_file(fn):
@@ -126,10 +209,16 @@ def lint(path):
     if text.count(RULE) != 1:
         out.append(f'{path}: the fresh-shell rule {RULE} appears {text.count(RULE)} times, want 1')
     for start, body in blocks(text):
+        out += lint_zsh(path, enumerate(body, start + 1))
         where = f'{path}:{start}'
         if not body or not body[0].startswith('# Carried forward:'):
             out.append(f'{where}: block does not start with a "# Carried forward:" line')
             continue
+        if len(body) < 2 or body[1].strip() != SHIELD:
+            out.append(f"{where}: the second line does not drop a person's zsh aliases and functions")
+        for line in body:
+            if not line.lstrip().startswith('#') and ALIASABLE.search(line):
+                out.append(f'{where}: a command a person may alias has no backslash: {line.strip()}')
         carried = set(re.findall(r'\b[A-Z_][A-Z0-9_]*\b', re.sub(r'\([^)]*\)', '', body[0])))
         code = [l for l in body[1:] if not l.lstrip().startswith('#') or l.startswith('#!')]
         joined = '\n'.join(body)
@@ -166,9 +255,15 @@ def lint(path):
     return out
 
 
+if sys.argv[1:] == ['--special-names']:
+    print('\n'.join(sorted(ZSH_SPECIAL)))
+    sys.exit(0)
 violations = []
 for p in sys.argv[1:]:
-    violations += lint(p)
+    if p.endswith('.sh'):
+        violations += lint_zsh(p, enumerate(open(p, encoding='utf-8').read().split('\n'), 1))
+    else:
+        violations += lint(p)
 print('\n'.join(violations))
 sys.exit(1 if violations else 0)
 PY
@@ -187,6 +282,14 @@ lint_catches() { # lint_catches <label> <needle> <file>
 printf 'Lint of the real command files\n'
 lint_ok "lint: commands/ideate.md is clean" "$BUNDLE/commands/ideate.md"
 lint_ok "lint: commands/stridify.md is clean" "$BUNDLE/commands/stridify.md"
+
+# The helpers a command block sources, read from the blocks themselves.
+SOURCED_HELPERS="$(sed -n 's|^ *\. "$STI_LIB/\([a-z_]*\.sh\)".*|\1|p' "$BUNDLE/commands/ideate.md" "$BUNDLE/commands/stridify.md" | sort -u)"
+expect_helpers="draft.sh filename.sh"
+if [ "$(printf '%s' "$SOURCED_HELPERS" | tr '\n' ' ')" = "$expect_helpers" ]; then ok "lint: the command blocks source $expect_helpers"; else no "lint: the command blocks source $expect_helpers" "found: $SOURCED_HELPERS"; fi
+for helper in $SOURCED_HELPERS; do
+  lint_ok "lint: lib/$helper works in zsh" "$BUNDLE/lib/$helper"
+done
 
 printf '\nThe lint catches planted defects\n'
 RESOLVER_TEXT="$(sed -n '/^# Find the helpers:/,/^else echo/p' "$BUNDLE/commands/ideate.md" | head -n 6)"
@@ -228,12 +331,79 @@ echo \"\$SLUG\""
 lint_catches "lint: catches a carried value with no check" "has no" "$TMP/unchecked.md"
 plant nocarry "echo hi"
 lint_catches "lint: catches a block with no Carried forward line" "Carried forward" "$TMP/nocarry.md"
+printf '%s\n\n```bash\n```\n' '**Every bash call is a fresh shell.**' > "$TMP/emptyblock.md"
+lint_catches "lint: an empty command block is named, not a crash" "does not start with a" "$TMP/emptyblock.md"
 printf '%s\n\nThen dispatch @requirements-decomposer with the prompt.\n' '**Every bash call is a fresh shell.**' > "$TMP/atref.md"
 lint_catches "lint: catches a bare @agent reference" "bare @requirements-decomposer" "$TMP/atref.md"
 printf '%s\n\nNever use `@requirements-decomposer`; call the task tool.\n' '**Every bash call is a fresh shell.**' > "$TMP/atref-ok.md"
 lint_ok "lint: a backticked @agent name is left alone" "$TMP/atref-ok.md"
 printf '```bash\n# Carried forward: none\necho hi\n```\n' > "$TMP/norule.md"
 lint_catches "lint: catches a file without the fresh-shell rule" "appears 0 times" "$TMP/norule.md"
+
+# The zsh rules, on a copy of a real helper and in a command block.
+plant_helper() { # plant_helper <name> <line> — filename.sh plus a function holding the line
+  { cat "$BUNDLE/lib/filename.sh"; printf '\nplanted() {\n  %s\n}\n' "$2"; } > "$TMP/$1.sh"
+}
+n=0
+while IFS='|' read -r name line; do
+  n=$(( n + 1 ))
+  plant_helper "special$n" "$line"
+  lint_catches "lint: a helper that has [$line] is refused" "assigns $name," "$TMP/special$n.sh"
+done <<'PLANTS'
+path|local path="$1"
+status|status=0
+argv|argv=(a b)
+path|local dir="${1:-}" path
+options|read -r options
+commands|for commands in a b; do :; done
+functions|IFS=, read -r name functions <<EOT
+aliases|: "${aliases:=x}"
+SECONDS|(( SECONDS = 0 ))
+PLANTS
+while IFS='@' read -r needle line; do
+  n=$(( n + 1 ))
+  plant_helper "bashism$n" "$line"
+  lint_catches "lint: a helper that has [$line] is refused" "$needle" "$TMP/bashism$n.sh"
+done <<'PLANTS'
+use [[ ]]@if [ "$f" \> "$latest" ]; then :; fi
+use printf@echo "no such file: $f" >&2
+read -A@read -r -a words
+bash-only variable@dir="${BASH_SOURCE%/*}"
+indirect expansion@value="${!name}"
+case or quoting@value="${name^^}"
+bash-only command@shopt -s nullglob
+PLANTS
+plant special-block "# Carried forward: none
+status=0"
+lint_catches "lint: a command block that assigns status is refused" "assigns status," "$TMP/special-block.md"
+plant noshield "# Carried forward: none
+true"
+lint_catches "lint: a command block that keeps the person's zsh functions is refused" "does not drop a person's zsh aliases" "$TMP/noshield.md"
+while IFS= read -r line; do
+  n=$(( n + 1 ))
+  plant "aliased$n" "# Carried forward: none
+$line"
+  lint_catches "lint: a command block with [$line] is refused" "has no backslash" "$TMP/aliased$n.md"
+done <<'PLANTS'
+git status
+X="$(cd "$HOME" && pwd)"
+if grep -q x y; then :; fi
+printf x | sed s/x/y/
+PLANTS
+plant_helper harmless 'local file_path="a path = b" base; printf "status=%s\n" "$base"'
+lint_ok "lint: the words path and status inside a string are left alone" "$TMP/harmless.sh"
+if [ -n "$STI_ZSH" ]; then
+  # Ask zsh itself, so a name a newer zsh adds cannot be missed. It lists the
+  # locale names only when they are set, so set them all.
+  python3 "$TMP/lint.py" --special-names > "$TMP/listed"
+  printf '%s\n' IFS OPTIND OPTARG HOME TERM _ LANG LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_NUMERIC LC_TIME >> "$TMP/listed"
+  env -i PATH="$PATH" HOME="$HOME" TERM=dumb LANG=C LC_ALL=C LC_COLLATE=C LC_CTYPE=C LC_MESSAGES=C LC_NUMERIC=C LC_TIME=C \
+    "$STI_ZSH" -f -c 'zmodload zsh/parameter; print -rl -- ${(k)parameters[(R)*special*]}' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' > "$TMP/zsh-says"
+  MISSED="$(grep -vxFf "$TMP/listed" "$TMP/zsh-says" | tr '\n' ' ')"
+  if [ "$(grep -c . "$TMP/zsh-says")" -gt 50 ] && [ -z "$MISSED" ]; then ok "lint: knows every name this zsh calls special"; else no "lint: knows every name this zsh calls special" "missing: $MISSED"; fi
+else
+  printf 'SKIP  zsh is not installed, so the list of special names was not compared with it\n'
+fi
 
 # --- agent prompts: every json example parses ----------------------------------
 
@@ -335,8 +505,9 @@ chmod +x "$TMP/bin/curl"
 printf -- '- **API URL:** `https://stride.example`\n- **API Token:** `stride_dev_TEMPLATES_TEST_0000`\n' > "$TMP/auth.md"
 
 # run_frag <fragment> [NAME=value ...] — runs one fragment in a brand-new
-# `bash --noprofile --norc -u` from $RUN_DIR (default: the project), with the
-# carried values prepended as single-quoted assignments. Leaves $OUT, $ERR,
+# shell with nounset on (fragment_command in lib/both_shells.sh picks bash or
+# zsh) from $RUN_DIR (default: the project), with the carried values
+# prepended as single-quoted assignments. Leaves $OUT, $ERR,
 # $RC, and CARRY_<NAME> for each "carry: NAME=value" line printed.
 run_frag() {
   local frag="$TMP/frags/$1" stale; shift
@@ -351,8 +522,9 @@ run_frag() {
     printf "%s='%s'\n" "$name" "$(printf '%s' "$val" | sed "s/'/'\\\\''/g")" >> "$script"
   done
   cat "$frag" >> "$script"
+  fragment_command "$script"
   OUT="$(cd "${RUN_DIR:-$PROJ}" && env -i PATH="$TMP/bin:$PATH" HOME="${RUN_HOME:-$FAKEHOME}" \
-    STRIDE_AUTH_FILE="$TMP/auth.md" bash --noprofile --norc -u "$script" 2> "$TMP/err")"
+    STRIDE_AUTH_FILE="$TMP/auth.md" "${FRAG_CMD[@]}" 2> "$TMP/err")"
   RC=$?
   ERR="$(cat "$TMP/err")"
   while IFS= read -r line; do
@@ -400,6 +572,10 @@ mkdir -p "$PROJ/.stride"
 printf 'old draft\n' > "$PROJ/.stride/2026-01-01T000000-bob-s-idea-dark-mode-draft.md"
 run_frag ideate-step4d-1.sh "SESSION_TS=$TS" "SLUG=bob-s-idea-dark-mode"
 expect_eq "ideate Step 4d: finds an unfinished same-slug draft" "${CARRY_EXISTING_DRAFT:-}" ".stride/2026-01-01T000000-bob-s-idea-dark-mode-draft.md"
+printf 'newer draft\n' > "$PROJ/.stride/2026-02-01T000000-bob-s-idea-dark-mode-draft.md"
+run_frag ideate-step4d-1.sh "SESSION_TS=$TS" "SLUG=bob-s-idea-dark-mode"
+expect_eq "ideate Step 4d: offers the newer of two unfinished drafts" "${CARRY_EXISTING_DRAFT:-}" ".stride/2026-02-01T000000-bob-s-idea-dark-mode-draft.md"
+rm -f "$PROJ/.stride/2026-02-01T000000-bob-s-idea-dark-mode-draft.md"
 run_frag ideate-step4d-2.sh "EXISTING_DRAFT=.stride/2026-01-01T000000-bob-s-idea-dark-mode-draft.md"
 expect_rc "ideate Step 4d start-fresh: runs" 0
 if [ ! -e "$PROJ/.stride/2026-01-01T000000-bob-s-idea-dark-mode-draft.md" ]; then ok "ideate Step 4d start-fresh: discards the old draft"; else no "ideate Step 4d start-fresh: old draft still there"; fi
@@ -578,6 +754,70 @@ run_frag stridify-step8-2.sh "REQUIREMENTS_PATH=$SPACED" "SOURCE_TS=2026-05-13T0
 expect_rc "spaces: Step 8c runs" 0
 expect_eq "spaces: Step 8c keeps the path" "${CARRY_TARGET_PATH:-}" "docs/my ideas/2026-05-13T090000-spaced-out-stride-batch.json"
 
+mkdir -p "$TMP/other place"
+cp "$PROJ/$REQ" "$TMP/other place/2026-05-13T090000-far-requirements.md"
+run_frag stridify-step6-2.sh "REQUIREMENTS_PATH=$TMP/other place/2026-05-13T090000-far-requirements.md"
+expect_eq "stridify Step 6: a document outside the repository keeps its full path" "${CARRY_SOURCE_SPEC:-}" "$TMP/other place/2026-05-13T090000-far-requirements.md"
+
+# --- /stridify end to end --------------------------------------------------------
+
+# The blocks of a successful run in order, each given only what earlier blocks
+# carried, on a document whose folder has characters a shell could trip over.
+# --batch, a saved prompt and a declined preview have their own tests above.
+printf '\n/stridify from the first block to the created goal\n'
+ODD_DIR="docs/Bob's \$HOME \`ideas\` [v1] a\\cb"
+mkdir -p "$PROJ/$ODD_DIR"
+stridify_chain() { # stridify_chain <label> <timestamp> <--goal value> <expected batch name>
+  local label="$1" doc="$ODD_DIR/$2-odd-one-requirements.md" goal="$3"
+  local ts slug index="" goal_slug="" for_path target sha spec batch
+  cp "$PROJ/$REQ" "$PROJ/$doc"
+  run_frag stridify-step2-1.sh "REQUIREMENTS_PATH=$doc"
+  expect_rc "$label: Step 2 section gate" 0
+  run_frag stridify-step2-2.sh "REQUIREMENTS_PATH=$doc" "GOAL_ARG=$goal"
+  expect_rc "$label: Step 2 advisory" 0
+  if [ -n "$goal" ]; then
+    run_frag stridify-step2b-1.sh "REQUIREMENTS_PATH=$doc" "GOAL_ARG=$goal"
+    index="${CARRY_GOAL_INDEX:-}"; goal_slug="${CARRY_GOAL_SLUG:-}"
+    expect_rc "$label: Step 2b resolves the goal" 0
+  fi
+  run_frag stridify-step3-1.sh
+  expect_rc "$label: Step 3 auth" 0
+  run_frag stridify-step4-1.sh "REQUIREMENTS_PATH=$doc"
+  ts="${CARRY_SOURCE_TS:-}"; slug="${CARRY_SLUG:-}"
+  expect_eq "$label: Step 4 slug" "$slug" "odd-one"
+  run_frag stridify-step5-1.sh "REQUIREMENTS_PATH=$doc" "SOURCE_TS=$ts" "SLUG=$slug" "GOAL_SLUG=$goal_slug"
+  for_path="${CARRY_SLUG_FOR_PATH:-}"; target="${CARRY_TARGET_PATH:-}"
+  expect_eq "$label: Step 5 batch path" "$target" "$ODD_DIR/$4"
+  run_frag stridify-step6-1.sh "REQUIREMENTS_PATH=$doc"
+  sha="${CARRY_SOURCE_SHA:-}"
+  run_frag stridify-step6-2.sh "REQUIREMENTS_PATH=$doc"
+  spec="${CARRY_SOURCE_SPEC:-}"
+  expect_eq "$label: Step 6 source" "$spec ${#sha}" "$doc 64"
+  if [ -n "$goal" ]; then
+    run_frag stridify-step7-1.sh "REQUIREMENTS_PATH=$doc" "GOAL_INDEX=$index"
+    expect_has "$label: Step 7e scopes the document" "$OUT" "Scoped to a single surface"
+  fi
+  cp "$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$PROJ/.stride/stridify-subagent-output.json"
+  run_frag stridify-step8-1.sh
+  expect_rc "$label: Step 8a validates" 0
+  run_frag stridify-step8-2.sh "REQUIREMENTS_PATH=$doc" "SOURCE_TS=$ts" "SLUG_FOR_PATH=$for_path" "TARGET_PATH=$target"
+  target="${CARRY_TARGET_PATH:-}"
+  cp "$PROJ/.stride/stridify-subagent-output.json" "$PROJ/$target"
+  run_frag stridify-step8-3.sh "TARGET_PATH=$target" "SLUG=$slug" "GOAL_SLUG=$goal_slug"
+  batch="${CARRY_BATCH_PATH:-}"
+  expect_rc "$label: Step 8d commits" 0
+  expect_eq "$label: the commit holds only the batch" "$(git -C "$PROJ" -c core.quotePath=false show -z --name-only --format= HEAD | tr -d '\0')" "$target"
+  run_frag stridify-step8.5-1.sh "BATCH_PATH=$batch"
+  expect_rc "$label: Step 8.5 preview" 0
+  run_frag stridify-step9-1.sh "BATCH_PATH=$batch"
+  expect_rc "$label: Step 9 ships" 0
+  expect_has "$label: ends with a created goal" "$OUT" "G7"
+}
+stridify_chain "all goals" 2026-05-14T090000 "" "2026-05-14T090000-odd-one-stride-batch.json"
+stridify_chain "--goal" 2026-05-15T090000 "Stride plugin" "2026-05-15T090000-odd-one-stride-plugin-stride-batch.json"
+run_frag stridify-step2b-1.sh "REQUIREMENTS_PATH=$ODD_DIR/2026-05-15T090000-odd-one-requirements.md" "GOAL_ARG=a\\cb"
+expect_has "--goal: an unknown name is shown back exactly as typed" "$ERR" "--goal value 'a\\cb' did not match"
+
 # --- the resolver --------------------------------------------------------------
 
 printf '\nHelper-dir resolver\n'
@@ -608,9 +848,84 @@ if [ ! -e "$OTHER/SOURCED" ]; then ok "resolver: never sources a user project's 
 RUN_DIR="$BUNDLE" run_frag ideate-step3-1.sh "CONTINUE_PATH=" "TOPIC=From the checkout"
 expect_eq "resolver: a stride-opencode-ideation checkout uses its own lib/" "${CARRY_SLUG:-}" "from-the-checkout"
 
+# --- the same tests in zsh -------------------------------------------------
+
+rerun_in_zsh "${SCRIPT_DIR}/test-command-templates.sh" blocks
+
+if [ -z "$STI_SHELL_MODE" ]; then
+  printf '\nA machine without zsh is reported as skipped, never as passed\n'
+  for suite in filename draft commit-scope stridify-fallback stridify-per-goal; do
+    OUT="$(STI_ZSH='' bash "${SCRIPT_DIR}/test-$suite.sh" 2>&1)"
+    expect_has "no zsh: test-$suite.sh prints SKIP" "$OUT" "SKIP  zsh is not installed"
+    expect_has "no zsh: test-$suite.sh says so in its last line" "$(printf '%s\n' "$OUT" | tail -n 1)" " passed, 0 failed (zsh skipped: not installed)"
+    if printf '%s' "$OUT" | grep -qE '^\[zsh|pass in zsh|\(zsh(-busy)?\)'; then no "no zsh: test-$suite.sh counts nothing for zsh"; else ok "no zsh: test-$suite.sh counts nothing for zsh"; fi
+  done
+  # The same with zsh really absent: a PATH holding everything but zsh.
+  mkdir -p "$TMP/no zsh bin"
+  for tool in awk basename bash cat chmod cut date diff dirname env git grep head ln mkdir mktemp rm sed sort tail touch tr wc; do
+    ln -s "$(command -v "$tool")" "$TMP/no zsh bin/$tool"
+  done
+  OUT="$(unset STI_ZSH; PATH="$TMP/no zsh bin" bash "${SCRIPT_DIR}/test-filename.sh" 2>&1)"
+  expect_has "no zsh: a PATH without zsh is noticed" "$OUT" "SKIP  zsh is not installed"
+  # And a suite that runs nothing in zsh is a failure, not a pass.
+  { printf 'PASS=0; FAIL=0; TMP="%s"; . "%s/both_shells.sh"\n' "$TMP" "$SCRIPT_DIR"
+    printf '%s\n' '[ -n "$STI_SHELL_MODE" ] || PASS=3' 'rerun_in_zsh "$0" sourced' 'printf "%d passed, %d failed%s\n" "$PASS" "$FAIL" "$ZSH_NOTE"'
+  } > "$TMP/empty-suite.sh"
+  if [ -n "$STI_ZSH" ]; then
+    expect_has "a suite whose zsh run tests nothing fails" "$(bash "$TMP/empty-suite.sh" | tail -n 1)" "3 passed, 2 failed"
+  fi
+fi
+
+# --- one start-up line at a time, in zsh ------------------------------------
+
+if [ -z "$STI_SHELL_MODE" ] && [ -n "$STI_ZSH" ]; then
+  printf '\nWhat a person sets up in zsh does not change a step\n'
+  mkdir -p "$TMP/one zdotdir"
+  zshenv_is() { printf '%s\n' "$@" > "$TMP/one zdotdir/.zshenv"; }
+  # fragment_command asks for the busiest start-up file; answer with this one.
+  busiest_zdotdir() { printf '%s' "$TMP/one zdotdir"; }
+  STI_SHELL_MODE=zsh-busy
+  FAR="$TMP/other place/2026-05-13T090000-far-requirements.md"
+  DONE_DOC=docs/ideation/2026-07-01T000000-wrapped-requirements.md
+  DONE_DRAFT=.stride/2026-07-01T000000-wrapped-draft.md
+
+  zshenv_is 'git() { : "$NOT_SET_ANYWHERE"; command git "$@" }'
+  run_frag ideate-step4d-1.sh "SESSION_TS=2026-07-01T000000" "SLUG=wrapped"
+  expect_eq "a git wrapper that reads an unset variable: Step 4d still finds a draft path" "$RC ${CARRY_FRESH_DRAFT_PATH:-}" "0 $DONE_DRAFT"
+
+  zshenv_is 'git() { : "$NOT_SET_ANYWHERE"; command git "$@" }' 'alias rm=false'
+  printf 'doc\n' > "$PROJ/$DONE_DOC"
+  printf 'draft\n' > "$PROJ/$DONE_DRAFT"
+  run_frag ideate-step9-1.sh "TARGET_PATH=$DONE_DOC" "SLUG=wrapped" "CONTINUE_PATH=" "DRAFT_PATH=$DONE_DRAFT"
+  expect_eq "that wrapper and alias rm=false: Step 9 commits the document" "$RC $(git -C "$PROJ" show --name-only --format= HEAD)" "0 $DONE_DOC"
+  if [ -e "$PROJ/$DONE_DRAFT" ]; then no "alias rm=false: Step 9 deletes the draft"; else ok "alias rm=false: Step 9 deletes the draft"; fi
+
+  zshenv_is 'cd() { builtin cd "$@"; print from cd }' 'chpwd() { print from chpwd }'
+  run_frag stridify-step6-2.sh "REQUIREMENTS_PATH=$FAR"
+  expect_eq "a cd wrapper and hook that print: Step 6 carries only the path" "${CARRY_SOURCE_SPEC:-}" "$FAR"
+  run_frag stridify-step7.5-1.sh "REQUIREMENTS_PATH=$REQ" "SOURCE_TS=2026-05-12T120000" "SLUG_FOR_PATH=x"
+  expect_eq "a cd wrapper and hook that print: Step 7.5 carries only the helper folder" "$(printf '%s\n' "$OUT" | grep '^carry: STI_LIB=')$(printf '%s' "$OUT" | grep '^from ')" \
+    "carry: STI_LIB=$(cd "$PROJ/.opencode/stride-ideation/lib" && pwd -P)"
+
+  zshenv_is 'alias grep=false'
+  run_frag stridify-step2b-1.sh "REQUIREMENTS_PATH=$REQ" "GOAL_ARG=2"
+  expect_eq "alias grep=false: --goal finds the seams" "$RC ${CARRY_GOAL_INDEX:-}" "0 2"
+
+  # No block saves a draft from standard input yet, so this is the start of a
+  # real block with the save added.
+  { sed -n '1,/^\. "\$STI_LIB\/draft\.sh"/p' "$TMP/frags/ideate-step4d-1.sh"
+    printf '%s\n' "printf 'line one\nline two\n' | sti_draft_save .stride/2026-07-02T000000-stdin-draft.md"
+  } > "$TMP/frags/save-stdin.sh"
+  zshenv_is "alias cat='cat -n'"
+  run_frag save-stdin.sh "SESSION_TS=x" "SLUG=x"
+  expect_eq "alias cat='cat -n': a draft saved from standard input is unchanged" "$(cat "$PROJ/.stride/2026-07-02T000000-stdin-draft.md")" "line one
+line two"
+  STI_SHELL_MODE=""
+fi
+
 # --- summary -----------------------------------------------------------------
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed%s\n' "$PASS" "$FAIL" "$ZSH_NOTE"
 if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi

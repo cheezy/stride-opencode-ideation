@@ -21,6 +21,12 @@
 # All output is written to stdout. Errors go to stderr with a non-zero
 # exit code. Source this file, or call functions directly via:
 #   bash -c '. lib/filename.sh; sti_unique_path docs/spec 2026-05-12T103000 foo requirements md'
+#
+# zsh as well as bash: OpenCode runs commands in the person's own shell, which
+# is zsh on a Mac, so everything here must work in both. Never name a variable
+# after one zsh treats specially (`path` is tied to PATH, `status` is
+# read-only, `argv` is the arguments), and print values with printf, because
+# zsh's echo expands backslashes. lib/test-command-templates.sh checks both.
 
 set -u
 
@@ -59,14 +65,14 @@ sti_slug_from_path() {
   # /ideate --continue to lock the topic slug to the source
   # document's slug — never re-prompts, so the refined doc pairs with the
   # original by filename family.
-  local path="${1:-}"
+  local file_path="${1:-}"
   local artifact="${2:-}"
-  if [ -z "$path" ] || [ -z "$artifact" ]; then
+  if [ -z "$file_path" ] || [ -z "$artifact" ]; then
     echo "sti_slug_from_path: usage: sti_slug_from_path <path> <artifact>" >&2
     return 1
   fi
   local base
-  base="$(basename "$path")"
+  base="$(basename "$file_path")"
   local stem="${base%.*}"
   # Match: YYYY-MM-DDTHHMMSS-<slug>-<artifact>(-<digits>)?
   # Capture only the slug. Portable across BSD and GNU sed via -E.
@@ -74,7 +80,7 @@ sti_slug_from_path() {
   slug="$(printf '%s' "$stem" \
     | sed -E "s/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}-(.+)-${artifact}(-[0-9]+)?$/\\1/")"
   if [ -z "$slug" ] || [ "$slug" = "$stem" ]; then
-    echo "sti_slug_from_path: path does not match the expected filename family for artifact '$artifact': $path" >&2
+    printf '%s\n' "sti_slug_from_path: path does not match the expected filename family for artifact '$artifact': $file_path" >&2
     return 1
   fi
   printf '%s' "$slug"
@@ -164,15 +170,15 @@ sti_extract_seams() {
   #
   # The caller distinguishes "absent" (exit 2) from "present but empty"
   # (exit 0 with no stdout) — they produce different user-facing errors.
-  local path="${1:-}"
-  if [ -z "$path" ] || [ ! -f "$path" ]; then
-    echo "sti_extract_seams: not a file: $path" >&2
+  local file_path="${1:-}"
+  if [ -z "$file_path" ] || [ ! -f "$file_path" ]; then
+    printf '%s\n' "sti_extract_seams: not a file: $file_path" >&2
     return 1
   fi
-  if ! grep -qE '^## Decomposition seams[[:space:]]*$' "$path"; then
+  if ! grep -qE '^## Decomposition seams[[:space:]]*$' "$file_path"; then
     return 2
   fi
-  _sti_seam_items "$path" | awk -F'\t' '{ printf "%d\t%s\t%s\n", NR, $2, $3 }'
+  _sti_seam_items "$file_path" | awk -F'\t' '{ printf "%d\t%s\t%s\n", NR, $2, $3 }'
 }
 
 sti_resolve_goal() {
@@ -193,14 +199,14 @@ sti_resolve_goal() {
   #   2  section absent in doc
   #   3  no match (caller surfaces "did not match" error + lists seams)
   #   4  section present but empty
-  local path="${1:-}"
+  local file_path="${1:-}"
   local arg="${2:-}"
-  if [ -z "$path" ] || [ -z "$arg" ]; then
+  if [ -z "$file_path" ] || [ -z "$arg" ]; then
     echo "sti_resolve_goal: usage: sti_resolve_goal <markdown-path> <goal-arg>" >&2
     return 1
   fi
   local seams extract_rc
-  seams="$(sti_extract_seams "$path")"
+  seams="$(sti_extract_seams "$file_path")"
   extract_rc=$?
   if [ "$extract_rc" -ne 0 ]; then
     return "$extract_rc"
@@ -283,17 +289,17 @@ sti_scope_doc_to_seam() {
   # replaces it.
   #
   # Usage: sti_scope_doc_to_seam <markdown-path> <seam-index>
-  local path="${1:-}"
+  local file_path="${1:-}"
   local target="${2:-}"
-  if [ -z "$path" ] || [ -z "$target" ] || [ ! -f "$path" ]; then
+  if [ -z "$file_path" ] || [ -z "$target" ] || [ ! -f "$file_path" ]; then
     echo "sti_scope_doc_to_seam: usage: sti_scope_doc_to_seam <markdown-path> <seam-index>" >&2
     return 1
   fi
   local start end
-  start="$(_sti_seam_items "$path" | awk -F'\t' -v t="$target" 'NR == t + 0 && t ~ /^[0-9]+$/ { print $1; exit }')"
+  start="$(_sti_seam_items "$file_path" | awk -F'\t' -v t="$target" 'NR == t + 0 && t ~ /^[0-9]+$/ { print $1; exit }')"
   end=""
   if [ -n "$start" ]; then
-    end="$(_sti_seam_candidates "$path" | awk -F'\t' -v s="$start" '$1 + 0 > s + 0 { print $1; exit }')"
+    end="$(_sti_seam_candidates "$file_path" | awk -F'\t' -v s="$start" '$1 + 0 > s + 0 { print $1; exit }')"
   fi
   awk -v start="${start:-0}" -v end="${end:-0}" '
     BEGIN { state = 0 }
@@ -320,7 +326,7 @@ sti_scope_doc_to_seam() {
       next
     }
     state == 2 { print; next }
-  ' "$path"
+  ' "$file_path"
 }
 
 sti_unique_path() {

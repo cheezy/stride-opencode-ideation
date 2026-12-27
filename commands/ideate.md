@@ -19,7 +19,8 @@ The user's invocation arguments are available as `$ARGUMENTS`. Parse `--continue
 - **Helper paths.** A fragment that needs a helper finds the installed `lib/` itself, in this order: the project install (`.opencode/stride-ideation/lib` at the git toplevel), the global install (`~/.config/opencode/stride-ideation/lib`), and — only when the project *is* a `stride-opencode-ideation` checkout, with the same marker files the installer checks (`commands/stridify.md`, `commands/ideate.md`, `install.sh`, `AGENTS.md`, `skills/`) — that checkout's `lib/`. A project install is trusted ahead of the global one, the same way OpenCode trusts a project's own `.opencode/` commands: in a repository you do not trust, check its `.opencode/` before running these commands there. It never takes a helper path from an argument, a carried value or an environment variable. If a fragment stops with `cannot find the stride-ideation helpers`, stop the session and tell the user to run the installer; never guess a path.
 - **Carry values forward as literals.** A fragment's first comment line, `# Carried forward: ...`, names the values it needs from earlier steps. Prepend one single-quoted assignment per name to the same `bash` call, e.g. `SLUG='dark-mode-toggle'`. Write a single quote inside a value as `'\''` (so `Bob's idea` becomes `TOPIC='Bob'\''s idea'`), write an empty value as `NAME=''`, and never paste a value unquoted. The fragment checks each one and stops with `... was not carried forward` if you missed one; fix the prefix and re-run that step.
 - **Values a fragment produces** are printed as `carry: NAME=value` lines. Carry them into later steps exactly as printed.
-- **Windows: run these fragments in Git Bash.** Every fragment in this file is bash. On Windows, run OpenCode with Git Bash (or WSL) as its shell so the `bash` tool can run them; that is a requirement, not a preference. The `lib/*.ps1` twins (`filename.ps1`, `draft.ps1` — the `Sti-*` cmdlets) mirror the bash helpers one-to-one for scripts and tests, but the steps here are written, linted and tested in bash only.
+- **Windows: run these fragments in Git Bash.** Every fragment in this file works in bash and in zsh, and none is PowerShell. On Windows, run OpenCode with Git Bash (or WSL) as its shell so the `bash` tool can run them; that is a requirement, not a preference. The `lib/*.ps1` twins (`filename.ps1`, `draft.ps1` — the `Sti-*` cmdlets) mirror the bash helpers one-to-one for scripts and tests, but the steps here are written, linted and tested for bash and zsh only.
+- **Keep each fragment's zsh line.** Under zsh, the second line of a fragment drops the aliases, functions and hooks from the person's start-up files, for that one call only, and a backslash (`\git`) keeps an alias off a command in the fragment itself. Without them a `git` wrapper or `alias rm=trash` changes what a step does. In bash the line does nothing.
 - **No dollar-sign-plus-digit sequences.** OpenCode replaces each one in this file with the matching invocation argument before you read it, so the fragments use `cut`, `read` and helper functions instead of positional fields. Keep it that way when editing this file.
 
 ## What to do
@@ -52,6 +53,7 @@ Run this fragment once and carry the `SESSION_TS` it prints:
 
 ```bash
 # Carried forward: none
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 printf 'carry: SESSION_TS=%s\n' "$(date -u +%Y-%m-%dT%H%M%S)"
 ```
 
@@ -65,10 +67,11 @@ The fragment sources `lib/filename.sh` (it ships with the extension) and resolve
 
 ```bash
 # Carried forward: CONTINUE_PATH (empty in a fresh session), TOPIC (empty in --continue mode)
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${CONTINUE_PATH?stride-ideation: CONTINUE_PATH was not carried forward from Step 1}"
 : "${TOPIC?stride-ideation: TOPIC was not carried forward from Step 1}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -95,11 +98,12 @@ The fragment calls `sti_unique_path docs/ideation <SESSION_TS> <SLUG> requiremen
 
 ```bash
 # Carried forward: SESSION_TS, SLUG, CONTINUE_PATH (empty in a fresh session)
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${SESSION_TS:?stride-ideation: SESSION_TS was not carried forward from Step 2}"
 : "${SLUG:?stride-ideation: SLUG was not carried forward from Step 3}"
 : "${CONTINUE_PATH?stride-ideation: CONTINUE_PATH was not carried forward from Step 1}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -108,7 +112,7 @@ else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode
 
 TARGET_PATH="$(sti_unique_path docs/ideation "$SESSION_TS" "$SLUG" requirements md)" || exit 1
 if [ -n "$CONTINUE_PATH" ] && [ "$TARGET_PATH" = "$CONTINUE_PATH" ]; then
-  echo "stride-ideation: refusing to overwrite source document at $CONTINUE_PATH" >&2
+  printf '%s\n' "stride-ideation: refusing to overwrite source document at $CONTINUE_PATH" >&2
   exit 1
 fi
 printf 'carry: TARGET_PATH=%s\n' "$TARGET_PATH"
@@ -138,10 +142,11 @@ The fragment sources the draft helper and looks for an existing draft keyed by `
 
 ```bash
 # Carried forward: SESSION_TS, SLUG
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${SESSION_TS:?stride-ideation: SESSION_TS was not carried forward from Step 2}"
 : "${SLUG:?stride-ideation: SLUG was not carried forward from Step 3}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -162,9 +167,10 @@ printf 'carry: FRESH_DRAFT_PATH=%s\n' "$FRESH_DRAFT_PATH"
 
 ```bash
 # Carried forward: EXISTING_DRAFT
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${EXISTING_DRAFT:?stride-ideation: EXISTING_DRAFT was not carried forward from Step 4d}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -279,11 +285,12 @@ Re-run `sti_unique_path` with the same arguments as Step 4 and confirm the retur
 
 ```bash
 # Carried forward: SESSION_TS, SLUG, TARGET_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${SESSION_TS:?stride-ideation: SESSION_TS was not carried forward from Step 2}"
 : "${SLUG:?stride-ideation: SLUG was not carried forward from Step 3}"
 : "${TARGET_PATH:?stride-ideation: TARGET_PATH was not carried forward from Step 4}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -292,7 +299,7 @@ else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode
 
 RECHECKED_PATH="$(sti_unique_path docs/ideation "$SESSION_TS" "$SLUG" requirements md)" || exit 1
 if [ "$RECHECKED_PATH" != "$TARGET_PATH" ]; then
-  echo "stride-ideation: $TARGET_PATH was taken during the session; writing to $RECHECKED_PATH instead" >&2
+  printf '%s\n' "stride-ideation: $TARGET_PATH was taken during the session; writing to $RECHECKED_PATH instead" >&2
 fi
 printf 'carry: TARGET_PATH=%s\n' "$RECHECKED_PATH"
 ```
@@ -305,12 +312,13 @@ Use the `write` tool to write `DRAFT_DOC` to the resolved target path. The direc
 
 ```bash
 # Carried forward: TARGET_PATH, SLUG, CONTINUE_PATH (empty in a fresh session), DRAFT_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${TARGET_PATH:?stride-ideation: TARGET_PATH was not carried forward from Step 7}"
 : "${SLUG:?stride-ideation: SLUG was not carried forward from Step 3}"
 : "${CONTINUE_PATH?stride-ideation: CONTINUE_PATH was not carried forward from Step 1}"
 : "${DRAFT_PATH:?stride-ideation: DRAFT_PATH was not carried forward from Step 4d}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -320,17 +328,17 @@ else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode
 # A carried value that names a directory would let git add sweep in every
 # untracked file under it; only the written artifact itself is committed.
 if [ ! -f "$TARGET_PATH" ] || [ -L "$TARGET_PATH" ]; then
-  echo "stride-ideation: $TARGET_PATH is not the written artifact (not a regular file); nothing was committed" >&2
+  printf '%s\n' "stride-ideation: $TARGET_PATH is not the written artifact (not a regular file); nothing was committed" >&2
   exit 1
 fi
 # Commit ONLY the new doc: the pathspec after -- keeps anything the user had
 # already staged staged and out of this commit. --literal-pathspecs makes a
 # path containing * or a leading : match only itself.
-git --literal-pathspecs add -- "$TARGET_PATH" || exit 1
+\git --literal-pathspecs add -- "$TARGET_PATH" || exit 1
 if [ -n "$CONTINUE_PATH" ]; then
-  git --literal-pathspecs commit -m "stride-ideation: refine requirements for $SLUG" -- "$TARGET_PATH" || exit 1
+  \git --literal-pathspecs commit -m "stride-ideation: refine requirements for $SLUG" -- "$TARGET_PATH" || exit 1
 else
-  git --literal-pathspecs commit -m "stride-ideation: requirements for $SLUG" -- "$TARGET_PATH" || exit 1
+  \git --literal-pathspecs commit -m "stride-ideation: requirements for $SLUG" -- "$TARGET_PATH" || exit 1
 fi
 
 # The session succeeded — the committed doc supersedes the scratch draft.

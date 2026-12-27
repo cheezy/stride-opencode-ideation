@@ -19,7 +19,8 @@ The user's invocation arguments are available as `$ARGUMENTS`. Parse the require
 - **Helper paths.** A fragment that needs a helper finds the installed `lib/` itself, in this order: the project install (`.opencode/stride-ideation/lib` at the git toplevel), the global install (`~/.config/opencode/stride-ideation/lib`), and — only when the project *is* a `stride-opencode-ideation` checkout, with the same marker files the installer checks (`commands/stridify.md`, `commands/ideate.md`, `install.sh`, `AGENTS.md`, `skills/`) — that checkout's `lib/`. A project install is trusted ahead of the global one, the same way OpenCode trusts a project's own `.opencode/` commands: in a repository you do not trust, check its `.opencode/` before running these commands there. It never takes a helper path from an argument, a carried value or an environment variable. If a fragment stops with `cannot find the stride-ideation helpers`, stop the session and tell the user to run the installer; never guess a path.
 - **Carry values forward as literals.** A fragment's first comment line, `# Carried forward: ...`, names the values it needs from earlier steps. Prepend one single-quoted assignment per name to the same `bash` call, e.g. `SLUG='dark-mode-toggle'`. Write a single quote inside a value as `'\''` (so `Bob's idea` becomes `TOPIC='Bob'\''s idea'`), write an empty value as `NAME=''`, and never paste a value unquoted. The fragment checks each one and stops with `... was not carried forward` if you missed one; fix the prefix and re-run that step.
 - **Values a fragment produces** are printed as `carry: NAME=value` lines. Carry them into later steps exactly as printed.
-- **Windows: run these fragments in Git Bash.** Every fragment in this file is bash. On Windows, run OpenCode with Git Bash (or WSL) as its shell so the `bash` tool can run them; that is a requirement, not a preference. The `lib/*.ps1` twins (`filename.ps1`, `draft.ps1` — the `Sti-*` cmdlets) mirror the bash helpers one-to-one for scripts and tests, but the steps here are written, linted and tested in bash only. The one PowerShell route `/stridify` documents is shipping: `pwsh -NoProfile -File <helper-dir>/ship.ps1 <batch.json>` (and its `--check-auth` and `--check-payload <batch.json>` modes) has the same contract, messages and exit codes as `lib/ship.sh`, keeps the token off every command line, and is what `lib/run_smoke_test.ps1 -Live` uses.
+- **Windows: run these fragments in Git Bash.** Every fragment in this file works in bash and in zsh, and none is PowerShell. On Windows, run OpenCode with Git Bash (or WSL) as its shell so the `bash` tool can run them; that is a requirement, not a preference. The `lib/*.ps1` twins (`filename.ps1`, `draft.ps1` — the `Sti-*` cmdlets) mirror the bash helpers one-to-one for scripts and tests, but the steps here are written, linted and tested for bash and zsh only. The one PowerShell route `/stridify` documents is shipping: `pwsh -NoProfile -File <helper-dir>/ship.ps1 <batch.json>` (and its `--check-auth` and `--check-payload <batch.json>` modes) has the same contract, messages and exit codes as `lib/ship.sh`, keeps the token off every command line, and is what `lib/run_smoke_test.ps1 -Live` uses.
+- **Keep each fragment's zsh line.** Under zsh, the second line of a fragment drops the aliases, functions and hooks from the person's start-up files, for that one call only, and a backslash (`\git`) keeps an alias off a command in the fragment itself. Without them a `git` wrapper or `alias rm=trash` changes what a step does. In bash the line does nothing.
 - **No dollar-sign-plus-digit sequences.** OpenCode replaces each one in this file with the matching invocation argument before you read it, so the fragments use `cut`, `read` and helper functions instead of positional fields. Keep it that way when editing this file.
 
 ## What to do
@@ -47,23 +48,24 @@ The user invoked you with `$ARGUMENTS`. Parse in this fixed order — `--batch` 
 
    ```bash
    # Carried forward: BATCH_PATH (the --batch value)
+   [ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
    : "${BATCH_PATH:?stride-ideation: BATCH_PATH was not carried forward from the --batch value}"
    # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-   STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+   STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
    if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
    elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
    elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
    else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
    case "$BATCH_PATH" in
-     -*) echo "stride-ideation: batch path starts with '-'; pass it as ./$BATCH_PATH" >&2; exit 1 ;;
+     -*) printf '%s\n' "stride-ideation: batch path starts with '-'; pass it as ./$BATCH_PATH" >&2; exit 1 ;;
    esac
    if [ ! -f "$BATCH_PATH" ]; then
-     echo "stride-ideation: batch JSON not found at $BATCH_PATH" >&2
+     printf '%s\n' "stride-ideation: batch JSON not found at $BATCH_PATH" >&2
      exit 1
    fi
    python3 "$STI_LIB/validate_batch.py" "$BATCH_PATH" || exit 1
    bash "$STI_LIB/ship.sh" --check-payload "$BATCH_PATH" || exit 1
-   echo "stride-ideation: --batch ships $BATCH_PATH as-is. If this batch was already shipped, shipping it again creates every goal and task a second time — check the Stride workspace's Backlog column first." >&2
+   printf '%s\n' "stride-ideation: --batch ships $BATCH_PATH as-is. If this batch was already shipped, shipping it again creates every goal and task a second time — check the Stride workspace's Backlog column first." >&2
    ```
 
    `ship.sh --check-payload` then refuses a file that contains the configured API token anywhere — including `decomposition_notes`, which the preview prints but the POST strips — so a pasted or hand-written batch can never put the token on screen or in the transcript; it reads auth itself and sends nothing. A validation failure stops here, before anything is sent — and `lib/ship.sh` validates the exact payload it sends once more in Step 9, so a file edited after this check still cannot ship unvalidated. A batch without the local audit fields (`source_spec`, `source_spec_sha256`, `decomposition_notes`) is fine — they are stripped before the POST anyway, and `--batch` never drift-checks or re-stamps the file.
@@ -84,9 +86,10 @@ Before doing any expensive work, the command must confirm the input is a real, p
 
    ```bash
    # Carried forward: REQUIREMENTS_PATH
+   [ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
    : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
    # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-   STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+   STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
    if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
    elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
    elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -113,19 +116,20 @@ Before doing any expensive work, the command must confirm the input is a real, p
 
    ```bash
    # Carried forward: REQUIREMENTS_PATH, GOAL_ARG (empty without --goal)
+   [ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
    : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
    : "${GOAL_ARG?stride-ideation: GOAL_ARG was not carried forward from Step 1}"
    # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-   STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+   STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
    if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
    elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
    elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
    else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
    . "$STI_LIB/filename.sh" || exit 1
-   if [ -z "$GOAL_ARG" ] && grep -qE '^## Decomposition seams[[:space:]]*$' "$REQUIREMENTS_PATH"; then
-     SEAM_COUNT="$(sti_extract_seams "$REQUIREMENTS_PATH" | grep -c '')"
+   if [ -z "$GOAL_ARG" ] && \grep -qE '^## Decomposition seams[[:space:]]*$' "$REQUIREMENTS_PATH"; then
+     SEAM_COUNT="$(sti_extract_seams "$REQUIREMENTS_PATH" | \grep -c '')"
      if [ "$SEAM_COUNT" -gt 3 ]; then
-       echo "stride-ideation: requirements doc enumerates $SEAM_COUNT surfaces under Decomposition seams. Consider running /stridify --goal <name|index> $SEAM_COUNT times to reduce subagent-dispatch failure risk on large decompositions. Continuing with all-goals mode." >&2
+       printf '%s\n' "stride-ideation: requirements doc enumerates $SEAM_COUNT surfaces under Decomposition seams. Consider running /stridify --goal <name|index> $SEAM_COUNT times to reduce subagent-dispatch failure risk on large decompositions. Continuing with all-goals mode." >&2
      fi
    fi
    ```
@@ -140,10 +144,11 @@ The resolver is `sti_resolve_goal` in `lib/filename.sh`. It takes the requiremen
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH, GOAL_ARG
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 : "${GOAL_ARG:?stride-ideation: GOAL_ARG was not carried forward from Step 1}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -155,25 +160,25 @@ GOAL_RC=$?
 case "$GOAL_RC" in
   0)
     GOAL_FIELDS="$(sti_goal_fields "$GOAL_RESOLVED")" || exit 1
-    printf '%s\n' "$GOAL_FIELDS" | sed 's/^/carry: /'
+    printf '%s\n' "$GOAL_FIELDS" | \sed 's/^/carry: /'
     ;;
   2)
-    echo "stride-ideation: no Decomposition seams section in $REQUIREMENTS_PATH — cannot scope to single goal" >&2
+    printf '%s\n' "stride-ideation: no Decomposition seams section in $REQUIREMENTS_PATH — cannot scope to single goal" >&2
     exit 1
     ;;
   4)
-    echo "stride-ideation: Decomposition seams section in $REQUIREMENTS_PATH is empty — cannot scope to single goal" >&2
+    printf '%s\n' "stride-ideation: Decomposition seams section in $REQUIREMENTS_PATH is empty — cannot scope to single goal" >&2
     exit 1
     ;;
   3)
-    echo "stride-ideation: --goal value '$GOAL_ARG' did not match any Decomposition seam in $REQUIREMENTS_PATH. Available seams:" >&2
+    printf '%s\n' "stride-ideation: --goal value '$GOAL_ARG' did not match any Decomposition seam in $REQUIREMENTS_PATH. Available seams:" >&2
     sti_extract_seams "$REQUIREMENTS_PATH" | while IFS="$(printf '\t')" read -r SEAM_IDX SEAM_NAME SEAM_SLUG; do
       printf '  %d. %s (slug: %s)\n' "$SEAM_IDX" "$SEAM_NAME" "$SEAM_SLUG"
     done >&2
     exit 1
     ;;
   *)
-    echo "stride-ideation: --goal resolution failed (rc=$GOAL_RC) on $REQUIREMENTS_PATH" >&2
+    printf '%s\n' "stride-ideation: --goal resolution failed (rc=$GOAL_RC) on $REQUIREMENTS_PATH" >&2
     exit 1
     ;;
 esac
@@ -197,8 +202,9 @@ Read auth BEFORE the expensive subagent dispatch so a misconfigured `.stride_aut
 
 ```bash
 # Carried forward: none
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -220,16 +226,17 @@ The fragment sources `lib/filename.sh` and extracts the inherited values from `R
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
 else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
 . "$STI_LIB/filename.sh" || exit 1
 
-SOURCE_TS="$(basename "$REQUIREMENTS_PATH" | sed -E 's/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6})-.*$/\1/')"
+SOURCE_TS="$(basename "$REQUIREMENTS_PATH" | \sed -E 's/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6})-.*$/\1/')"
 SLUG="$(sti_slug_from_path "$REQUIREMENTS_PATH" requirements)" || exit 1
 printf 'carry: SOURCE_TS=%s\n' "$SOURCE_TS"
 printf 'carry: SLUG=%s\n' "$SLUG"
@@ -245,12 +252,13 @@ Use `sti_unique_path` to compute the sibling output path. When `--goal` was set,
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH, SOURCE_TS, SLUG, GOAL_SLUG (empty without --goal)
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 : "${SOURCE_TS:?stride-ideation: SOURCE_TS was not carried forward from Step 4}"
 : "${SLUG:?stride-ideation: SLUG was not carried forward from Step 4}"
 : "${GOAL_SLUG?stride-ideation: GOAL_SLUG was not carried forward from Step 2b}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -278,6 +286,7 @@ Compute the SHA-256 of the requirements doc and capture it for the orchestrator-
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 SOURCE_SHA="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$REQUIREMENTS_PATH")" || exit 1
 printf 'carry: SOURCE_SHA=%s\n' "$SOURCE_SHA"
@@ -289,14 +298,15 @@ printf 'carry: SOURCE_SHA=%s\n' "$SOURCE_SHA"
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 # Preferred: relative to the git repo root.
-REPO_ROOT="$(git rev-parse --show-toplevel)"
+REPO_ROOT="$(\git rev-parse --show-toplevel)"
 SOURCE_SPEC="$(python3 -c "import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))" "$REQUIREMENTS_PATH" "$REPO_ROOT")"
 
 # Fallback when not in a git repo: absolute path.
 if [ -z "$SOURCE_SPEC" ] || [ "$SOURCE_SPEC" = ".." ] || [[ "$SOURCE_SPEC" == ../* ]]; then
-  SOURCE_SPEC="$(cd "$(dirname "$REQUIREMENTS_PATH")" && pwd)/$(basename "$REQUIREMENTS_PATH")"
+  SOURCE_SPEC="$(\cd "$(dirname "$REQUIREMENTS_PATH")" && pwd)/$(basename "$REQUIREMENTS_PATH")"
 fi
 printf 'carry: SOURCE_SPEC=%s\n' "$SOURCE_SPEC"
 ```
@@ -385,10 +395,11 @@ When `GOAL_SLUG` is set, build a scoped prompt in two layers:
 
    ```bash
    # Carried forward: REQUIREMENTS_PATH, GOAL_INDEX
+   [ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
    : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
    : "${GOAL_INDEX:?stride-ideation: GOAL_INDEX was not carried forward from Step 2b}"
    # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-   STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+   STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
    if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
    elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
    elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -418,11 +429,12 @@ Reached **only** when the Step 7c retry loop hits `MAX_ATTEMPTS` with three cons
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH, SOURCE_TS, SLUG_FOR_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 : "${SOURCE_TS:?stride-ideation: SOURCE_TS was not carried forward from Step 4}"
 : "${SLUG_FOR_PATH:?stride-ideation: SLUG_FOR_PATH was not carried forward from Step 5}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -431,7 +443,7 @@ else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode
 
 PROMPT_PATH="$(sti_unique_path "$(dirname "$REQUIREMENTS_PATH")" "$SOURCE_TS" "$SLUG_FOR_PATH" decomposer-prompt md)" || exit 1
 printf 'carry: PROMPT_PATH=%s\n' "$PROMPT_PATH"
-printf 'carry: STI_LIB=%s\n' "$(cd "$STI_LIB" && pwd -P)"
+printf 'carry: STI_LIB=%s\n' "$(\cd "$STI_LIB" && pwd -P)"
 ```
 
 The `STI_LIB` value is the absolute helper directory; the saved file's recovery instructions name it so they work from any directory.
@@ -517,8 +529,9 @@ Four sub-steps that together produce the on-disk audit artifact.
 
 ```bash
 # Carried forward: none (the JSON is in the scratch file written just before this call)
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -568,12 +581,13 @@ This is the ONLY mutation made to the subagent's output — every other field (p
 
 ```bash
 # Carried forward: REQUIREMENTS_PATH, SOURCE_TS, SLUG_FOR_PATH, TARGET_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
 : "${SOURCE_TS:?stride-ideation: SOURCE_TS was not carried forward from Step 4}"
 : "${SLUG_FOR_PATH:?stride-ideation: SLUG_FOR_PATH was not carried forward from Step 5}"
 : "${TARGET_PATH:?stride-ideation: TARGET_PATH was not carried forward from Step 5}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
@@ -582,7 +596,7 @@ else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode
 
 RECHECKED_PATH="$(sti_unique_path "$(dirname "$REQUIREMENTS_PATH")" "$SOURCE_TS" "$SLUG_FOR_PATH" stride-batch json)" || exit 1
 if [ "$RECHECKED_PATH" != "$TARGET_PATH" ]; then
-  echo "stride-ideation: $TARGET_PATH was taken since Step 5; writing to $RECHECKED_PATH instead" >&2
+  printf '%s\n' "stride-ideation: $TARGET_PATH was taken since Step 5; writing to $RECHECKED_PATH instead" >&2
 fi
 printf 'carry: TARGET_PATH=%s\n' "$RECHECKED_PATH"
 ```
@@ -593,23 +607,24 @@ Use the `write` tool to write the JSON document to the resolved target path. The
 
 ```bash
 # Carried forward: TARGET_PATH, SLUG, GOAL_SLUG (empty without --goal)
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${TARGET_PATH:?stride-ideation: TARGET_PATH was not carried forward from Step 8c}"
 : "${SLUG:?stride-ideation: SLUG was not carried forward from Step 4}"
 : "${GOAL_SLUG?stride-ideation: GOAL_SLUG was not carried forward from Step 2b}"
 # A carried value that names a directory would let git add sweep in every
 # untracked file under it; only the written artifact itself is committed.
 if [ ! -f "$TARGET_PATH" ] || [ -L "$TARGET_PATH" ]; then
-  echo "stride-ideation: $TARGET_PATH is not the written artifact (not a regular file); nothing was committed" >&2
+  printf '%s\n' "stride-ideation: $TARGET_PATH is not the written artifact (not a regular file); nothing was committed" >&2
   exit 1
 fi
 # Commit ONLY the batch JSON: the pathspec after -- keeps anything the user
 # had already staged staged and out of this commit. --literal-pathspecs makes
 # a path containing * or a leading : match only itself.
-git --literal-pathspecs add -- "$TARGET_PATH" || exit 1
+\git --literal-pathspecs add -- "$TARGET_PATH" || exit 1
 if [ -n "$GOAL_SLUG" ]; then
-  git --literal-pathspecs commit -m "stride-ideation: decomposition for $SLUG goal $GOAL_SLUG" -- "$TARGET_PATH" || exit 1
+  \git --literal-pathspecs commit -m "stride-ideation: decomposition for $SLUG goal $GOAL_SLUG" -- "$TARGET_PATH" || exit 1
 else
-  git --literal-pathspecs commit -m "stride-ideation: decomposition for $SLUG" -- "$TARGET_PATH" || exit 1
+  \git --literal-pathspecs commit -m "stride-ideation: decomposition for $SLUG" -- "$TARGET_PATH" || exit 1
 fi
 
 # BATCH_PATH is the name the ship-side steps below use for the same file.
@@ -630,6 +645,7 @@ The batch JSON is on disk (and committed, unless it came in through `--batch`), 
 
 ```bash
 # Carried forward: BATCH_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${BATCH_PATH:?stride-ideation: BATCH_PATH was not carried forward from Step 8d}"
 python3 - "$BATCH_PATH" <<'PY'
 import json
@@ -675,9 +691,10 @@ On **decline**, stop cleanly:
 
 ```bash
 # Carried forward: BATCH_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${BATCH_PATH:?stride-ideation: BATCH_PATH was not carried forward from Step 8d}"
-echo "stride-ideation: declined. The batch JSON is on disk at $BATCH_PATH; no POST was attempted." >&2
-echo "Ship it later, unchanged, with: /stridify --batch \"$BATCH_PATH\"" >&2
+printf '%s\n' "stride-ideation: declined. The batch JSON is on disk at $BATCH_PATH; no POST was attempted." >&2
+printf '%s\n' "Ship it later, unchanged, with: /stridify --batch \"$BATCH_PATH\"" >&2
 exit 0
 ```
 
@@ -689,9 +706,10 @@ One invocation does all of it, in one process:
 
 ```bash
 # Carried forward: BATCH_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
 : "${BATCH_PATH:?stride-ideation: BATCH_PATH was not carried forward from Step 8d}"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
-STI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"

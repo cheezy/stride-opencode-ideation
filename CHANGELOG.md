@@ -5,6 +5,19 @@ All notable changes to the Stride Ideation extension for OpenCode are documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed — `/stridify` and `/ideate` work when the shell is zsh (D559)
+
+OpenCode runs commands in the person's own shell, which is zsh on a Mac.
+
+- **`/stridify` failed at once, and `/ideate --continue` at its slug step.** `lib/filename.sh` and `lib/draft.sh` named a variable `path`, which zsh ties to `PATH`, so the next `basename`, `sed` or `git` was not found. A new `/ideate` committed its document but could not clear its autosaved draft, so the finished draft was offered again. The variables are renamed.
+- **With two unfinished drafts for a topic, zsh offered the older one.** `sti_draft_find` compared names with an operator zsh's `[` does not have. It now uses `[[ ]]`, and a scratch folder with no matching draft no longer stops a zsh caller.
+- **A person's zsh functions and hooks no longer change a step, nor do aliases on `git`, `grep`, `sed` or `cd`, or on anything the helpers run.** A `git` wrapper could stop `/ideate` with no message, `alias rm=trash` kept a finished draft, a directory-change hook that prints could end up in `SOURCE_SPEC`, and `alias grep=rg` made `--goal` report no seams. Every command block now drops them for its own call, and does nothing extra in bash.
+- **Messages show a backslash in a path or a `--goal` value as typed.** The helpers and command blocks print values with `printf`, because zsh's `echo` expands backslashes.
+- **`sti_draft_save` can save again over the same draft when the shell has `noclobber` on**, in bash too.
+- **The suites that source a helper or run a command block now run in zsh as well as bash**, once with no start-up file and once with a busy one (new `lib/both_shells.sh`). Without zsh they print `SKIP` and say so in their last line. `lib/test-command-templates.sh` also refuses a helper or block that assigns a name zsh treats specially or uses a bash-only feature it knows, and runs the blocks of a successful `/stridify` in order, with and without `--goal`, to a created goal.
+
 ## [0.5.0] - 2026-10-01
 
 A hardening pass from a full review of this port (goal G436, 29 findings): the token never reaches a command line or a log, `/stridify` ships through one tested script in bash and PowerShell, every command step runs in the fresh shell OpenCode gives each call, OpenCode's own template expansion no longer corrupts the commands, commits contain only the artifact, autosave works, the validators and the `--goal` resolver agree, the installers never mistake your project for the bundle, a `--batch` recovery mode replaces hand-written curls, the Windows path reaches parity, and the agent prompts and docs stop contradicting themselves.

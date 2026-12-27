@@ -6,12 +6,14 @@
 # Run:
 #   ./lib/test-draft.sh
 #
+# Runs in bash, then runs itself again in zsh (lib/both_shells.sh).
+#
 # Exits 0 if all tests pass, non-zero otherwise. Prints a one-line per-test
 # status to stdout.
 
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/draft.sh"
 
@@ -27,6 +29,8 @@ cleanup() {
 trap cleanup EXIT
 
 TMP="$(mktemp -d)"
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/both_shells.sh"
 
 assert_eq() {
   local label="$1"
@@ -227,7 +231,7 @@ git -C "$REPO" init -q
 ( cd "$REPO" && printf 'draft prose\n' | sti_draft_save .stride/2026-05-12T103000-ignored-draft.md )
 assert_eq "scratch_dir: the first save creates .stride/.gitignore containing '*'" "$(cat "$REPO/.stride/.gitignore")" "*"
 assert_eq "scratch_dir: git status in a fresh repo shows nothing under .stride/" "$(git -C "$REPO" status --porcelain --untracked-files=all)" ""
-printf '# mine\n*.md\n' > "$REPO/.stride/.gitignore"
+printf '# mine\n*.md\n' >| "$REPO/.stride/.gitignore"
 ( cd "$REPO" && sti_draft_save .stride/2026-05-12T110000-ignored-draft.md "again" )
 assert_eq "scratch_dir: an existing .stride/.gitignore is left unchanged" "$(cat "$REPO/.stride/.gitignore")" "$(printf '# mine\n*.md')"
 ( cd "$TMP" && sti_scratch_dir notes > /dev/null )
@@ -236,7 +240,7 @@ if [ -d "$TMP/notes" ] && [ ! -e "$TMP/notes/.gitignore" ]; then
 else
   no "scratch_dir: wrote a .gitignore outside .stride/"
 fi
-printf '!*-draft.md\n' > "$REPO/.stride/.gitignore"
+printf '!*-draft.md\n' >| "$REPO/.stride/.gitignore"
 if ( cd "$REPO" && sti_draft_save .stride/2026-05-12T120000-reincluded-draft.md "x" 2>/dev/null ); then
   no "scratch_dir: refuses a draft that an existing .stride/.gitignore re-includes"
 elif [ -e "$REPO/.stride/2026-05-12T120000-reincluded-draft.md" ]; then
@@ -244,8 +248,8 @@ elif [ -e "$REPO/.stride/2026-05-12T120000-reincluded-draft.md" ]; then
 else
   ok "scratch_dir: refuses a draft that an existing .stride/.gitignore re-includes"
 fi
-printf '*\n' > "$REPO/.stride/.gitignore"
-printf 'tracked\n' > "$REPO/.stride/2026-05-12T130000-tracked-draft.md"
+printf '*\n' >| "$REPO/.stride/.gitignore"
+printf 'tracked\n' >| "$REPO/.stride/2026-05-12T130000-tracked-draft.md"
 git -C "$REPO" add -f .stride/2026-05-12T130000-tracked-draft.md
 if ( cd "$REPO" && sti_draft_save .stride/2026-05-12T130000-tracked-draft.md "new prose" 2>/dev/null ); then
   no "scratch_dir: refuses to write over an already-tracked draft"
@@ -293,9 +297,75 @@ else
   ok "draft_save: a read-only .stride/ is reported as an error (skipped as root)"
 fi
 
+# --- the same tests in zsh -------------------------------------------------
+
+rerun_in_zsh "${SCRIPT_DIR}/test-draft.sh" sourced
+
+# --- the same output, byte for byte ------------------------------------------
+
+cat > "$TMP/probe.sh" <<'PROBE'
+. "$1/draft.sh"
+call() {
+  local before="$PATH" rc
+  printf '== '; printf '[%s] ' "$@"; printf '\n'
+  "$@" < /dev/null
+  rc=$?
+  printf '\nrc=%s\n' "$rc"
+  [ "$PATH" = "$before" ] || printf 'PATH CHANGED\n'
+}
+odd="it's \$HOME \`x\` a\\cb [v1]"
+mkdir -p "$odd"
+older="$(sti_draft_path "$odd/.stride" 2026-01-01T000000 multi)"
+newer="$(sti_draft_path "$odd/.stride" 2026-02-01T000000 multi)"
+call sti_draft_find "$odd" nothing-matches
+call sti_draft_save "$older" 'one a\cb'
+call sti_draft_save "$older" 'one again a\cb'
+call sti_draft_save "$newer" 'two'
+call sti_draft_find "$odd/.stride" multi
+call sti_draft_load "$older"
+call sti_draft_exists "$newer"
+call sti_draft_clear "$newer"
+call sti_draft_exists "$newer"
+call sti_draft_load "$newer"
+call sti_draft_find "$odd/.stride" multi
+call sti_scratch_dir "$odd/.stride" 'a\c/b'
+ln -s "$odd" linked
+call sti_scratch_dir linked
+call sti_draft_save linked/2026-01-01T000000-x-draft.md x
+for fn in sti_draft_path sti_draft_find sti_scratch_dir sti_draft_save sti_draft_load sti_draft_exists sti_draft_clear; do
+  call "$fn"
+  call "$fn" ""
+done
+printf 'reached the end\n'
+PROBE
+same_in_zsh "every draft function prints and returns the same as in bash" "$TMP/probe.sh" "$SCRIPT_DIR"
+if [ -z "$STI_SHELL_MODE" ]; then
+  mkdir -p "$TMP/probe"
+  PROBE_OUT="$(cd "$TMP/probe" && bash --noprofile --norc "$TMP/probe.sh" "$SCRIPT_DIR" 2>&1)"
+  assert_eq "the probe runs to its end" "$(printf '%s\n' "$PROBE_OUT" | tail -n 1)" "reached the end"
+  assert_eq "PATH is unchanged after every call" "$(printf '%s\n' "$PROBE_OUT" | grep -c 'PATH CHANGED')" "0"
+  for fn in $(sed -n 's/^\(sti_[a-z_]*\)().*/\1/p' "$SCRIPT_DIR/draft.sh"); do
+    assert_eq "the probe calls $fn with no argument" "$(printf '%s\n' "$PROBE_OUT" | grep -cxF "== [$fn] ")" "1"
+  done
+fi
+
+# A person's git wrapper keeps its own zsh options when a helper calls it, so a
+# draft git tracks is never offered.
+if [ -z "$STI_SHELL_MODE" ] && [ -n "$STI_ZSH" ]; then
+  mkdir -p "$TMP/wrapped/.stride"
+  git -C "$TMP/wrapped" init -q
+  printf '*\n' > "$TMP/wrapped/.stride/.gitignore"
+  printf 'mine\n' > "$TMP/wrapped/.stride/2026-01-01T000000-topic-draft.md"
+  printf 'tracked\n' > "$TMP/wrapped/.stride/2026-02-01T000000-topic-draft.md"
+  git -C "$TMP/wrapped" add -f .stride/2026-02-01T000000-topic-draft.md
+  assert_eq "draft_find: a git wrapper that uses a zsh array does not get a tracked draft offered" \
+    "$(cd "$TMP/wrapped" && "$STI_ZSH" -f -c 'git() { command git $argv }; . "$1"; sti_draft_find .stride topic' zsh "$SCRIPT_DIR/draft.sh")" \
+    ".stride/2026-01-01T000000-topic-draft.md"
+fi
+
 # --- summary ----------------------------------------------------------------
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed%s\n' "$PASS" "$FAIL" "$ZSH_NOTE"
 if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi

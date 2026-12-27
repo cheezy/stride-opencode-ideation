@@ -6,12 +6,14 @@
 # staged, so a user's unrelated staged work would ride along in a
 # "stride-ideation:" commit. The fragments pass the artifact as a pathspec
 # after `--`. These tests extract the real fragments from the command files
-# and run each in a brand-new `bash --noprofile --norc -u`, in scratch repos
+# and run each in a brand-new bash (and zsh) with nounset on, in scratch repos
 # that have other files staged beforehand. A PowerShell mirror lives at
 # lib/test-commit-scope.ps1.
 #
 # Run:
 #   ./lib/test-commit-scope.sh
+#
+# Runs the blocks in bash, then again in zsh (lib/both_shells.sh).
 #
 # Exits 0 if all tests pass, non-zero otherwise.
 
@@ -39,6 +41,8 @@ trap cleanup EXIT
 ROOT="$(mktemp -d)"
 TMP="$ROOT/commit scope"
 mkdir -p "$TMP"
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/both_shells.sh"
 
 pass() { PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$1"; }
 fail() { FAIL=$(( FAIL + 1 )); printf 'FAIL  %s\n' "$1"; if [ -n "${2:-}" ]; then printf '      %s\n' "$2"; fi; }
@@ -95,7 +99,8 @@ run_commit() {
     printf "%s='%s'\n" "${kv%%=*}" "$(printf '%s' "${kv#*=}" | sed "s/'/'\\\\''/g")" >> "$script"
   done
   cat "$frag" >> "$script"
-  (cd "$R" && env -i PATH="$PATH" HOME="$TMP" bash --noprofile --norc -u "$script" > "$TMP/out" 2> "$TMP/err")
+  fragment_command "$script"
+  (cd "$R" && env -i PATH="$PATH" HOME="$TMP" "${FRAG_CMD[@]}" > "$TMP/out" 2> "$TMP/err")
   RC=$?
 }
 committed() { git -C "$R" show --name-only --format= HEAD; }
@@ -190,9 +195,13 @@ expect_eq "magic: the commit succeeds" "$RC" "0"
 expect_eq "magic: a * in the path matches only that file" "$(committed)" "$BATCH"
 if git -C "$R" ls-files --error-unmatch docs/decoy-stride-batch.json > /dev/null 2>&1; then fail "magic: the decoy was added"; else pass "magic: the decoy is not added"; fi
 
+# --- the same tests in zsh -------------------------------------------------
+
+rerun_in_zsh "${SCRIPT_DIR}/test-commit-scope.sh" blocks
+
 # --- summary -----------------------------------------------------------------
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed%s\n' "$PASS" "$FAIL" "$ZSH_NOTE"
 if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi

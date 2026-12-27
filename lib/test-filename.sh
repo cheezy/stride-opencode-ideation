@@ -4,12 +4,14 @@
 # Run:
 #   ./lib/test-filename.sh
 #
+# Runs in bash, then runs itself again in zsh (lib/both_shells.sh).
+#
 # Exits 0 if all tests pass, non-zero otherwise. Prints a one-line
 # per-test status to stdout.
 
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/filename.sh"
 
@@ -25,6 +27,8 @@ cleanup() {
 trap cleanup EXIT
 
 TMP="$(mktemp -d)"
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/both_shells.sh"
 
 assert_eq() {
   local label="$1"
@@ -162,7 +166,7 @@ for bad in "" "2" "2${TAB}name" "x${TAB}name${TAB}slug" "2${TAB}${TAB}slug" "2${
   fi
 done
 DOC="$(mktemp)"
-printf '# T\n\n## Decomposition seams\n\n1. **Kanban app** \xe2\x80\x94 owns it\n2. **stride plugin** \xe2\x80\x94 adapter\n' > "$DOC"
+printf '# T\n\n## Decomposition seams\n\n1. **Kanban app** \xe2\x80\x94 owns it\n2. **stride plugin** \xe2\x80\x94 adapter\n' >| "$DOC"
 assert_eq "goal_fields: chains from sti_resolve_goal by name" \
   "$(sti_goal_fields "$(sti_resolve_goal "$DOC" "stride plugin")" | tr '\n' '|')" \
   "GOAL_INDEX=2|GOAL_NAME=stride plugin|GOAL_SLUG=stride-plugin|"
@@ -171,7 +175,7 @@ rm -f "$DOC"
 # --- resolve_goal: numeric index parity with the PowerShell twin -------------
 
 DOC="$(mktemp)"
-printf '# T\n\n## Decomposition seams\n\n1. **Kanban app** — a\n2. **stride plugin** — b\n' > "$DOC"
+printf '# T\n\n## Decomposition seams\n\n1. **Kanban app** — a\n2. **stride plugin** — b\n' >| "$DOC"
 assert_eq "resolve_goal: '01' selects seam 1 (numeric, both twins agree)" "$(sti_resolve_goal "$DOC" 01 | cut -f1)" "1"
 assert_eq "resolve_goal: '1' selects seam 1" "$(sti_resolve_goal "$DOC" 1 | cut -f1)" "1"
 assert_eq "resolve_goal: '002' selects seam 2" "$(sti_resolve_goal "$DOC" 002 | cut -f1)" "2"
@@ -180,9 +184,74 @@ sti_resolve_goal "$DOC" 010 > /dev/null 2>&1
 assert_eq "resolve_goal: '010' (out of range) does not match (rc 3)" "$?" "3"
 rm -f "$DOC"
 
+# --- the same tests in zsh -------------------------------------------------
+
+rerun_in_zsh "${SCRIPT_DIR}/test-filename.sh" sourced
+
+# --- the same output, byte for byte ------------------------------------------
+
+# Calls every public function with ordinary, odd, missing and empty arguments
+# and prints what each one printed, returned, and did to PATH.
+cat > "$TMP/probe.sh" <<'PROBE'
+. "$1/filename.sh"
+call() {
+  local before="$PATH" rc
+  printf '== '; printf '[%s] ' "$@"; printf '\n'
+  "$@"
+  rc=$?
+  printf '\nrc=%s\n' "$rc"
+  [ "$PATH" = "$before" ] || printf 'PATH CHANGED\n'
+}
+odd="it's \$HOME \`x\` a\\cb [v1]*"
+mkdir -p "$odd"
+doc="$odd/2026-05-12T103000-odd-one-requirements.md"
+printf '# T\n\n## Decomposition seams\n\n1. **Kanban app** a\n2. **It is $5 \\c now** b\n' > "$doc"
+printf '# T\n' > none.md
+printf '# T\n\n## Decomposition seams\n\nprose\n' > empty.md
+call sti_slugify "Add Push! Notifications?"
+call sti_slugify "it's \$5 \`now\` a\\cb *"
+call sti_slugify '***'
+call sti_slug_from_path docs/ideation/2026-05-12T130000-add-notifications-requirements.md requirements
+call sti_slug_from_path "$doc" requirements
+call sti_slug_from_path "$odd/no-match.md" requirements
+call sti_extract_seams "$doc"
+call sti_extract_seams none.md
+call sti_extract_seams empty.md
+call sti_extract_seams "$odd/absent.md"
+call sti_resolve_goal "$doc" 2
+call sti_resolve_goal "$doc" 'Kanban app'
+call sti_resolve_goal "$doc" 'a\cb'
+call sti_resolve_goal none.md 1
+call sti_resolve_goal empty.md 1
+call sti_goal_fields "$(sti_resolve_goal "$doc" 2)"
+call sti_scope_doc_to_seam "$doc" 2
+call sti_scope_doc_to_seam "$doc" 9
+call sti_unique_path "$odd" 2026-05-12T103000 odd-one requirements md
+call sti_unique_path "$odd/" 2026-05-12T103000 other requirements md
+for fn in sti_slugify sti_slug_from_path sti_extract_seams sti_resolve_goal sti_goal_fields sti_scope_doc_to_seam sti_unique_path; do
+  call "$fn"
+  call "$fn" ""
+  call "$fn" "$doc"
+  call "$fn" "$doc" ""
+done
+printf 'reached the end\n'
+PROBE
+same_in_zsh "every public function prints and returns the same as in bash" "$TMP/probe.sh" "$SCRIPT_DIR"
+if [ -z "$STI_SHELL_MODE" ]; then
+  mkdir -p "$TMP/probe"
+  PROBE_OUT="$(cd "$TMP/probe" && bash --noprofile --norc "$TMP/probe.sh" "$SCRIPT_DIR" 2>&1)"
+  assert_eq "the probe runs to its end" "$(printf '%s\n' "$PROBE_OUT" | tail -n 1)" "reached the end"
+  assert_eq "PATH is unchanged after every call" "$(printf '%s\n' "$PROBE_OUT" | grep -c 'PATH CHANGED')" "0"
+  assert_eq "a path with a quote, a dollar sign and a space gives its slug" \
+    "$(printf '%s\n' "$PROBE_OUT" | grep -A 1 -F '== [sti_slug_from_path] [it' | sed -n 2p)" "odd-one"
+  for fn in $(sed -n 's/^\(sti_[a-z_]*\)().*/\1/p' "$SCRIPT_DIR/filename.sh"); do
+    assert_eq "the probe calls $fn with no argument" "$(printf '%s\n' "$PROBE_OUT" | grep -cxF "== [$fn] ")" "1"
+  done
+fi
+
 # --- summary ---------------------------------------------------------------
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed%s\n' "$PASS" "$FAIL" "$ZSH_NOTE"
 if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi

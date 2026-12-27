@@ -16,11 +16,13 @@
 # Run:
 #   ./lib/test-stridify-per-goal.sh
 #
+# Runs in bash, then runs itself again in zsh (lib/both_shells.sh).
+#
 # Exits 0 if all tests pass, non-zero otherwise.
 
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/filename.sh"
 
@@ -36,6 +38,8 @@ cleanup() {
 trap cleanup EXIT
 
 TMP="$(mktemp -d)"
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/both_shells.sh"
 
 pass() { PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$1"; }
 fail() {
@@ -166,29 +170,30 @@ parse_goal_arg() {
   local args="$1"
   local goal=""
   local rest=""
-  # Tokenize into an array.
-  read -r -a tokens <<<"$args"
-  local i=0
-  local out=()
-  while [ "$i" -lt "${#tokens[@]}" ]; do
-    local t="${tokens[$i]}"
-    if [ "$t" = "--goal" ]; then
-      i=$(( i + 1 ))
-      goal="${tokens[$i]:-}"
-      i=$(( i + 1 ))
+  local t=""
+  local want_goal=0
+  # One token a line, because bash and zsh split into arrays differently.
+  while IFS= read -r t; do
+    if [ "$want_goal" = 1 ]; then
+      goal="$t"
+      want_goal=0
       continue
     fi
     case "$t" in
+      "") ;;
+      --goal)
+        want_goal=1
+        ;;
       --goal=*)
         goal="${t#--goal=}"
         ;;
       *)
-        out+=("$t")
+        rest="${rest:+$rest }$t"
         ;;
     esac
-    i=$(( i + 1 ))
-  done
-  rest="${out[*]:-}"
+  done <<TOKENS
+$(printf '%s' "$args" | tr -s ' \t' '\n')
+TOKENS
   printf '%s\n%s' "$goal" "$rest"
 }
 
@@ -580,9 +585,13 @@ for doc in seven-surfaces bulleted headings mixed dash-name; do
 done
 [ "$case22_ok" = 1 ] && pass "case 22: for every shape, each extracted index scopes to the seam it names"
 
+# --- the same tests in zsh -------------------------------------------------
+
+rerun_in_zsh "${SCRIPT_DIR}/test-stridify-per-goal.sh" sourced
+
 # === summary ==============================================================
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed%s\n' "$PASS" "$FAIL" "$ZSH_NOTE"
 if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi

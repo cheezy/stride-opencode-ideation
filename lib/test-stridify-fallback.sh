@@ -12,11 +12,13 @@
 # Run:
 #   ./lib/test-stridify-fallback.sh
 #
+# Runs in bash, then runs itself again in zsh (lib/both_shells.sh).
+#
 # Exits 0 if all tests pass, non-zero otherwise.
 
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/filename.sh"
 
@@ -32,6 +34,8 @@ cleanup() {
 trap cleanup EXIT
 
 TMP="$(mktemp -d)"
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/both_shells.sh"
 
 pass() { PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$1"; }
 fail() {
@@ -111,7 +115,7 @@ step_7_5_save_prompt_and_exit() {
     printf 'ship it through lib/ship.sh — no hand-written curl.\n\n'
     printf 'This sibling file contains NO authentication material — the decomposer\n'
     printf 'prompt has no API access by construction.\n'
-  } > "$prompt_path" 2>"$TMP/write.err"
+  } > "$prompt_path" 2>| "$TMP/write.err"
   local write_rc=$?
   if [ "$write_rc" -ne 0 ]; then
     # Per Step 7.5c pitfall: surface the prompt to stderr if the write fails.
@@ -349,9 +353,13 @@ else
   pass "case 8: no partial batch JSON written in fallback branch (pitfall avoided)"
 fi
 
+# --- the same tests in zsh -------------------------------------------------
+
+rerun_in_zsh "${SCRIPT_DIR}/test-stridify-fallback.sh" sourced
+
 # === summary ==============================================================
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed%s\n' "$PASS" "$FAIL" "$ZSH_NOTE"
 if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi

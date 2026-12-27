@@ -7,6 +7,8 @@ import type { Host } from "./setup";
 export type Action =
   | { do: "shell"; command: string }
   | { do: "write"; path: string; content: string }
+  | { do: "read"; path: string }
+  | { do: "search"; text: string; path: string }
   | { do: "skill"; name: string }
   | { do: "agent"; name: string; prompt: string }
   /** `answer` is the option the user will choose. */
@@ -19,16 +21,22 @@ export interface Play {
   key: string;
   /** `received` is the command's text as OpenCode sent it to the model. */
   main(received: string): Script;
-  /** What each agent answers, by its name. */
-  agents?: Record<string, string>;
+  /** What each agent does, by its name. */
+  agents?: Record<string, AgentPlay>;
+}
+
+export interface AgentPlay {
+  /** What it calls first, one after the other, also when OpenCode does not offer the tool: a steered model may. */
+  tries?: Action[];
+  answer: string;
 }
 
 /** What has happened in a conversation so far. */
 export interface Playing {
   received: string;
   steps: { action: Action; result: string }[];
-  /** What each launched agent was sent. */
-  agents: { name: string; system: string; prompt: string }[];
+  /** What each launched agent was sent and offered, and what each of its `tries` gave back. */
+  agents: { name: string; system: string; prompt: string; offered: string[]; results: string[] }[];
   /** The step whose result has not come yet. */
   pending?: Action;
   /** What went wrong; the conversation ends at the first one. */
@@ -53,6 +61,10 @@ export function toolCall(host: Host, action: Action): { tool: string; args: obje
       return { tool: v1 ? "bash" : "shell", args: { command: action.command, ...(v1 && { description: "host test" }) } };
     case "write":
       return { tool: "write", args: { [v1 ? "filePath" : "path"]: action.path, content: action.content } };
+    case "read":
+      return { tool: "read", args: { [v1 ? "filePath" : "path"]: action.path } };
+    case "search":
+      return { tool: "grep", args: { pattern: action.text, path: action.path } };
     case "skill":
       return { tool: "skill", args: { [v1 ? "name" : "id"]: action.name } };
     case "agent": {
@@ -91,6 +103,11 @@ function stream(delta: object, finish: string): Response {
   return new Response(`${body}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
 }
 
+const call = ({ tool, args }: { tool: string; args: object }, id: number) => {
+  const calls = [{ index: 0, id: `call_${id}`, type: "function", function: { name: tool, arguments: JSON.stringify(args) } }];
+  return stream({ tool_calls: calls }, "tool_calls");
+};
+
 const say = (content: string) => stream({ content }, "stop");
 
 /** A message's text: a string, or the text of its parts. */
@@ -117,10 +134,16 @@ class Conversation {
     readonly play: Play,
   ) {}
 
-  /** An agent's request: its answer is fixed. */
-  agent(name: string, messages: Message[]): Response {
-    this.state.agents.push({ name, system: textsOf(messages, "system"), prompt: textsOf(messages, "user") });
-    return say(this.play.agents?.[name] ?? "");
+  /** An agent's request: it gets the call of its next try, then the answer. */
+  agent(name: string, messages: Message[], offered: string[]): Response {
+    const { tries = [], answer } = this.play.agents![name];
+    const results = messages.filter(({ role }) => role === "tool").map(({ content }) => textOf(content));
+    const { agents } = this.state;
+    let agent = agents.find((known) => known.name === name);
+    if (!agent) agents.push((agent = { name, system: textsOf(messages, "system"), prompt: textsOf(messages, "user"), offered, results }));
+    agent.results = results;
+    const next = tries[results.length];
+    return next ? call(toolCall(this.host, next), results.length) : say(answer);
   }
 
   main(messages: Message[], offered: string[]): Response {
@@ -142,8 +165,7 @@ class Conversation {
       }
       const { tool, args } = toolCall(this.host, state.pending);
       if (!offered.includes(tool)) throw new Error(`OpenCode offers no tool "${tool}"; it offers: ${offered.join(", ")}`);
-      const call = { index: 0, id: `call_${this.answered}`, type: "function", function: { name: tool, arguments: JSON.stringify(args) } };
-      return stream({ tool_calls: [call] }, "tool_calls");
+      return call({ tool, args }, this.answered);
     } catch (error) {
       state.problems.push((error as Error).message);
       state.finished = true;
@@ -203,7 +225,7 @@ export function startModelServer(host: Host): ModelServer {
       }
       const { play } = conversation;
       const agent = Object.keys(play.agents ?? {}).find((name) => first.includes(agentMark(name, play.key)));
-      return agent ? conversation.agent(agent, messages) : conversation.main(messages, offered);
+      return agent ? conversation.agent(agent, messages, offered) : conversation.main(messages, offered);
     },
   });
 

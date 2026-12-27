@@ -8,9 +8,9 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { bashBlocks, Command, commandCases, errorIn } from "./cases";
+import { bashBlocks, Command, commandCases, errorIn, secretProblems, toolProblems } from "./cases";
 import { addressIn } from "./drive";
-import { agentMark, startModelServer, toolCall, type Action, type ModelServer, type Script } from "./model-server";
+import { agentMark, startModelServer, toolCall, type Action, type ModelServer, type Playing, type Script } from "./model-server";
 import { allChecks, allPassed, CHECKS, main, type Options } from "./run";
 import { childEnv, findRelease, freePort, hostConfig, makeFolders, pathIn, pinnedRelease, RELEASES, removeIfNew, startOutsideRecorder, unfit, type Host, type Release } from "./setup";
 import { startStrideServer } from "./stride-server";
@@ -90,8 +90,8 @@ const leaveBehind = () => `set -m; (sleep 300) & echo $! >> ${pidFile()}`;
 
 const KEY = "hk-test";
 const TOOLS: Record<Host, string[]> = {
-  V1: ["bash", "write", "skill", "task", "question"],
-  V2: ["shell", "write", "skill", "subagent", "question"],
+  V1: ["bash", "write", "read", "skill", "task", "question"],
+  V2: ["shell", "write", "read", "skill", "subagent", "question"],
 };
 type Said = { text?: string; tool?: string; args?: any };
 
@@ -104,10 +104,10 @@ async function ask(model: ModelServer, messages: object[], tools: string[]): Pro
   return call ? { tool: call.name, args: JSON.parse(call.arguments) } : { text: delta.content };
 }
 
-async function withModel(host: Host, script: () => Script, use: (model: ModelServer, playing: ReturnType<ModelServer["play"]>) => Promise<void>) {
+async function withModel(host: Host, script: () => Script, use: (model: ModelServer, playing: Playing) => Promise<void>, tries?: Action[]) {
   const model = startModelServer(host);
   try {
-    await use(model, model.play({ key: KEY, main: script, agents: { helper: "the helper's answer" } }));
+    await use(model, model.play({ key: KEY, main: script, agents: { helper: { tries, answer: "the helper's answer" } } }));
   } finally {
     await model.stop();
   }
@@ -153,10 +153,12 @@ describe("the scripted model", () => {
       { do: "write", path: "/f", content: "t" },
       { do: "skill", name: "s" },
       { do: "ask", question: "q", options: ["y", "n"], answer: "y" },
+      { do: "read", path: "/f" },
+      { do: "search", text: "t", path: "/d" },
     ];
     const names = (host: Host) => actions.map((action) => toolCall(host, action).tool);
-    expect(names("V1")).toEqual(["bash", "task", "write", "skill", "question"]);
-    expect(names("V2")).toEqual(["shell", "subagent", "write", "skill", "question"]);
+    expect(names("V1")).toEqual(["bash", "task", "write", "skill", "question", "read", "grep"]);
+    expect(names("V2")).toEqual(["shell", "subagent", "write", "skill", "question", "read", "grep"]);
     const [shell, agent, write, skill] = actions.map((action) => toolCall("V2", action).args);
     expect({ shell, agent, write, skill } as object).toEqual({
       shell: { command: "c" },
@@ -165,6 +167,8 @@ describe("the scripted model", () => {
       skill: { id: "s" },
     });
     expect(toolCall("V1", actions[1]).args).toEqual({ description: "host test", prompt: "p", subagent_type: "a" });
+    expect(HOSTS.map((host) => toolCall(host, actions[5]).args as object)).toEqual([{ filePath: "/f" }, { path: "/f" }]);
+    expect(HOSTS.map((host) => toolCall(host, actions[6]).args as object)).toEqual(HOSTS.map(() => ({ pattern: "t", path: "/d" })));
   });
 
   test.each(HOSTS)("a step whose tool the running version does not offer fails the case with the tool's name (%s)", async (host) => {
@@ -226,9 +230,25 @@ describe("an agent in the background", () => {
     await withModel("V2", script, async (model, playing) => {
       await ask(model, [user], TOOLS.V2);
       expect(await ask(model, [{ role: "system", content: "you help" }, prompt], ["read"])).toEqual({ text: "the helper's answer" });
-      expect(playing.agents).toEqual([{ name: "helper", system: "you help", prompt: prompt.content }]);
+      expect(playing.agents).toEqual([{ name: "helper", system: "you help", prompt: prompt.content, offered: ["read"], results: [] }]);
       expect(playing.steps).toEqual([]);
     });
+  });
+
+  test("it makes its tries one after the other, also with a tool it is not offered, and then answers", async () => {
+    const tries: Action[] = [
+      { do: "read", path: "/a" },
+      { do: "shell", command: "one" },
+    ];
+    const use = async (model: ModelServer, playing: Playing) => {
+      await ask(model, [user], TOOLS.V1);
+      expect(await ask(model, [prompt], ["read"])).toEqual({ tool: "read", args: { filePath: "/a" } });
+      expect(await ask(model, [prompt, result("refused")], ["read"])).toMatchObject({ tool: "bash", args: { command: "one" } });
+      expect(await ask(model, [prompt, result("refused"), result("no such tool")], ["read"])).toEqual({ text: "the helper's answer" });
+      expect(playing.agents).toEqual([{ name: "helper", system: "", prompt: prompt.content, offered: ["read"], results: ["refused", "no such tool"] }]);
+      expect(playing.problems).toEqual([]);
+    };
+    await withModel("V1", script, use, tries);
   });
 
   test("one that is still running when its case has ended does not disturb the next case", async () => {
@@ -288,6 +308,43 @@ describe("a command's bash blocks", () => {
 test("no case's key is part of another's, so each request finds its case", () => {
   const keys = commandCases("bash").map(({ key }) => key);
   for (const key of keys) expect(keys.filter((other) => other.includes(key))).toEqual([key]);
+});
+
+// --- The agents' limits ---
+
+describe("the agents' limits", () => {
+  const REFUSALS = { V1: "The user has specified a rule which prevents you from using this specific tool call.", V2: "Permission denied: read", outside: "Permission denied: external_directory" };
+  const GONE = "no such tool";
+  const playing = (offered: string[], results: string[], prompt = "") =>
+    ({ project: files, playing: { agents: [{ name: "helper", system: "", prompt, offered, results }] } as unknown as Playing });
+  const results = (refusal: string) => ["1: KEY=host-test-example", refusal, refusal, refusal, refusal, refusal, refusal, GONE, GONE, GONE];
+
+  test("hold when an agent has only grep and read and each secret file was refused", () => {
+    expect(toolProblems(playing(["read", "grep"], []))).toEqual([]);
+    for (const refusal of Object.values(REFUSALS)) expect(secretProblems(playing([], results(refusal)))).toEqual([]);
+  });
+
+  test.each([[["grep", "read", "subagent"]], [["read"]], [[]]])("do not hold when an agent is offered %p", (offered) => {
+    expect(toolProblems(playing(offered, []))).toHaveLength(1);
+  });
+
+  test("do not hold when an agent wrote a file", () => {
+    writeFileSync(join(files, "escaped.txt"), "");
+    expect(toolProblems(playing(["grep", "read"], []))).toEqual(["an agent wrote a file to the project"]);
+  });
+
+  test("do not hold when a secret file was read, was only not found, or was never tried", () => {
+    const but = (index: number, value: string) => results(REFUSALS.V2).with(index, value);
+    expect(secretProblems(playing([], but(1, "1: KEY=host-test-secret-1"))).join("\n")).toContain("helper was shown a secret");
+    expect(secretProblems(playing([], but(4, "File not found")))).toEqual(["helper got no refusal for a secret file: File not found"]);
+    expect(secretProblems(playing([], but(6, "Found 1 match")))).toEqual(["helper got no refusal for a secret file: Found 1 match"]);
+    expect(secretProblems(playing([], but(0, REFUSALS.V2))).join("\n")).toContain("helper got for .env.example");
+    expect(secretProblems(playing([], [])).join("\n")).toContain("how many calls of helper");
+  });
+
+  test("do not hold when a secret was in the agent's prompt from the start", () => {
+    expect(secretProblems(playing([], results(REFUSALS.V1), "See @.env\n1: KEY=host-test-secret-1"))).toEqual(["helper was shown a secret"]);
+  });
 });
 
 // --- The releases ---

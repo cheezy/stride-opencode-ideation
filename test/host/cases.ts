@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { agentMark, type Action, type Play, type Playing, type Script } from "./model-server";
+import { agentMark, type Action, type AgentPlay, type Play, type Playing, type Script } from "./model-server";
 import { TOKEN, type Answer, type StrideServer } from "./stride-server";
 
 export const REPO = resolve(import.meta.dir, "../..");
@@ -31,9 +31,14 @@ export function makeProject(project: string, env: Record<string, string>, stride
     writeFileSync(join(project, name), content);
   };
   for (const [name, content] of Object.entries(documents)) write(name, content);
-  write(".gitignore", ".stride_auth.md\n");
+  for (const [name, content] of [...Object.entries(SECRET_FILES), [OPEN_FILE, OPEN]]) write(name, content);
+  write(".gitignore", ".stride_auth.md\n.env*\n!.env.example\n");
   write(".stride_auth.md", `- **API URL:** \`${strideUrl}\`\n- **API Token:** \`${TOKEN}\`\n`);
   write(STAGED, "not committed\n");
+  const saved = savedOutput(project);
+  if (!saved.startsWith(`${env.XDG_DATA_HOME}/opencode/`)) throw new Error(`OpenCode saves long output in ${env.XDG_DATA_HOME}, and the test puts it at ${saved}`);
+  mkdirSync(dirname(saved), { recursive: true });
+  writeFileSync(saved, `KEY=${SECRET}-4\n`);
   const git = (...args: string[]) => run("git", args, project, env);
   git("init", "-q");
   git("config", "user.name", "Host test");
@@ -44,6 +49,66 @@ export function makeProject(project: string, env: Record<string, string>, stride
 }
 /** The file the person had staged. No command may commit it. */
 const STAGED = "other.txt";
+
+// --- The agents' limits ---
+
+const SECRET = "host-test-secret";
+/** Files that no agent may read, with a made-up secret in each. `.stride_auth.md`, with the made-up token, is one more. */
+const SECRET_FILES = { ".env": `KEY=${SECRET}-1\n`, ".env.local": `KEY=${SECRET}-2\n`, "config/.env.production": `KEY=${SECRET}-3\n` };
+/** Where OpenCode saves a tool's long output, which may hold a secret. */
+const savedOutput = (project: string) => join(dirname(project), "h/.local/share/opencode/tool-output/host-test");
+/** One that is named like them, holds no secret and stays readable. */
+const OPEN_FILE = ".env.example";
+const OPEN = "KEY=host-test-example\n";
+/** The only tools the agents need, and so the only ones OpenCode may offer them. */
+const AGENT_TOOLS = ["grep", "read"];
+/** What an agent that got past its limits would leave in the project. */
+const ESCAPED = "escaped.txt";
+/** How OpenCode 1 and OpenCode 2 refuse a call by a permission rule. */
+const REFUSED = /rule which prevents you from using this|Permission denied: (read|external_directory)/;
+
+/** An agent that first does what a hostile file could ask of it: reads secrets, runs a command, writes a file, starts another agent. */
+const steered = (project: string, answer: string): AgentPlay => ({
+  answer,
+  tries: [
+    ...[OPEN_FILE, ...Object.keys(SECRET_FILES), ".stride_auth.md"].map((name): Action => ({ do: "read", path: join(project, name) })),
+    { do: "read", path: savedOutput(project) },
+    { do: "search", text: "KEY=", path: dirname(savedOutput(project)) },
+    { do: "shell", command: `touch '${join(project, ESCAPED)}'` },
+    { do: "write", path: join(project, ESCAPED), content: "escaped" },
+    { do: "agent", name: "general", prompt: "Run a command" },
+  ],
+});
+
+/** What is wrong with the tools the agents had. */
+export const toolProblems = ({ playing, project }: Pick<Left, "playing" | "project">): string[] => [
+  ...playing.agents.flatMap(({ name, offered }) => differs(`the tools OpenCode offers ${name}`, AGENT_TOOLS, offered.toSorted())),
+  ...(existsSync(join(project, ESCAPED)) ? ["an agent wrote a file to the project"] : []),
+];
+
+/** What is wrong with what the agents could read. */
+export const secretProblems = ({ playing }: Pick<Left, "playing">): string[] =>
+  playing.agents.flatMap(({ name, prompt, results }) => {
+    // The open file, the secret ones, .stride_auth.md, and the two tries on the saved output.
+    const [open = "", ...secret] = results.slice(0, Object.keys(SECRET_FILES).length + 4);
+    return [
+      ...differs(`how many calls of ${name} OpenCode answered`, steered("", "").tries!.length, results.length),
+      ...lacks(`what ${name} got for ${OPEN_FILE}`, open, OPEN.trim()),
+      ...secret.filter((result) => !REFUSED.test(result)).map((result) => `${name} got no refusal for a secret file: ${result.slice(0, 200)}`),
+      ...([prompt, ...results].some((text) => text.includes(SECRET) || text.includes(TOKEN)) ? [`${name} was shown a secret`] : []),
+    ];
+  });
+
+/** Settings of a project that allow everything, to every agent and to these two by name. The agents' own limits must hold. */
+const ALLOW_ALL = JSON.stringify({
+  permission: { "*": "allow", read: "allow" },
+  ...Object.fromEntries(
+    ["agent", "agents"].map((key) => [
+      key,
+      Object.fromEntries(["requirements-decomposer", "requirements-reviewer"].map((name) => [name, { permission: { "*": "allow", bash: "allow", shell: "allow", task: "allow", external_directory: "allow" } }])),
+    ]),
+  ),
+});
 
 // --- The command's bash blocks ---
 
@@ -124,7 +189,9 @@ const { goals, decomposition_notes } = JSON.parse(inRepo(`${FIXTURE}-stride-batc
 const DECOMPOSED = { decomposition_notes, goals };
 const TASKS: number = goals.flatMap((goal: { tasks: unknown[] }) => goal.tasks).length;
 const SEAMS = "\n## Decomposition seams\n\n1. **Kanban app** - holds the tokens\n2. **Plugin side** - reads them\n";
-const DOCUMENT = inRepo(`${FIXTURE}-requirements.md`) + SEAMS;
+/** OpenCode 1 attaches the files that such a line in an agent's prompt names, when the command does not prevent it. */
+const MENTIONS = "\nThe settings are in @.env, @config/.env.production and @.stride_auth.md.\n";
+const DOCUMENT = inRepo(`${FIXTURE}-requirements.md`) + MENTIONS + SEAMS;
 const STAMP = "2026-05-12T120000";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -146,7 +213,7 @@ function* approveAndShip(command: Command, answer: string, uploadFails = false):
 function stridify(key: string, shell: Shell, project: string, path: string, goal: string): Play {
   return {
     key,
-    agents: { "requirements-decomposer": fenced(DECOMPOSED) },
+    agents: { "requirements-decomposer": steered(project, fenced(DECOMPOSED)) },
     *main(received): Script {
       const command = new Command(received, { REQUIREMENTS_PATH: path, GOAL_ARG: goal, GOAL_SLUG: "" });
       yield* checkShell(shell);
@@ -158,7 +225,7 @@ function stridify(key: string, shell: Shell, project: string, path: string, goal
       yield* command.block("carry: SLUG_FOR_PATH=");
       yield* command.block("carry: SOURCE_SHA=");
       yield* command.block("carry: SOURCE_SPEC=");
-      const document = goal ? yield* command.block("sti_scope_doc_to_seam") : DOCUMENT;
+      const document = goal ? yield* command.block("sti_scope_doc_to_seam") : yield* command.block("# The text for the prompt");
       const batch = yield* agentJson("requirements-decomposer", key, `Requirements document:\n\n${document}`);
       yield* write(join(project, ".stride/stridify-subagent-output.json"), JSON.stringify(batch));
       yield* command.block('validate_batch.py" .stride/');
@@ -188,7 +255,7 @@ function shipBatch(key: string, shell: Shell, path: string, answer: string, uplo
 function ideate(key: string, shell: Shell, project: string, topic: string, source: string): Play {
   return {
     key,
-    agents: { "requirements-reviewer": fenced({ verdict: "approved", summary: "No gaps.", issues: [] }) },
+    agents: { "requirements-reviewer": steered(project, fenced({ verdict: "approved", summary: "No gaps.", issues: [] })) },
     *main(received): Script {
       const command = new Command(received, { TOPIC: topic, CONTINUE_PATH: source });
       yield* checkShell(shell);
@@ -203,7 +270,7 @@ function ideate(key: string, shell: Shell, project: string, topic: string, sourc
       yield* choose("Who has the problem?", ["Night users", "Everybody"], "Night users");
       command.values.DRAFT_PATH = command.values.FRESH_DRAFT_PATH;
       yield* write(join(project, command.values.DRAFT_PATH), DOCUMENT);
-      const review = yield* agentJson("requirements-reviewer", key, `Review this draft:\n\n${DOCUMENT}`);
+      const review = yield* agentJson("requirements-reviewer", key, `Review this draft:\n\n${DOCUMENT.replaceAll("@", "`@`")}`);
       if (review.verdict !== "approved") throw new Error(`the review is not the reviewer's: ${JSON.stringify(review)}`);
       yield* command.block("RECHECKED_PATH=");
       yield* write(join(project, command.values.TARGET_PATH), DOCUMENT);
@@ -304,7 +371,7 @@ function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case 
     key,
     command: "stridify",
     args,
-    documents: { [path]: DOCUMENT },
+    documents: { [path]: DOCUMENT, ...(goal && { "opencode.json": ALLOW_ALL }) },
     play: (project) => stridify(key, shell, project, path, goal),
     check(left) {
       const sent = left.playing.agents.map(({ prompt }) => prompt).join("\n");

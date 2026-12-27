@@ -22,6 +22,12 @@ The named error variants:
                               array slot that does not exist OR points to a
                               task at or after the referencing task's own
                               position (forward reference)
+  (f) secret_in_batch       - a string holds the value of a key, token or
+                              password from one of the project's .env files.
+                              An agent's search can return such a line, and
+                              the batch is committed and sent to Stride. The
+                              message names the key and the file, not the
+                              value. The Stride token is ship.sh's own check.
 
 The validator does NOT enforce per-task Stride-API field shapes
 (pitfalls-as-array-of-strings, verification_steps-as-objects, etc.). Those
@@ -30,13 +36,72 @@ error if anything slips through.
 """
 
 import json
+import os
+import re
 import sys
-from typing import Any
+from typing import Any, Iterator
+
+# Folders that hold other people's files.
+SKIPPED_DIRS = {".git", "node_modules", "deps", "_build", "vendor", "venv", ".venv"}
+ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*[=:]\s*(.*?)\s*")
+SECRET_NAME = re.compile(r"key|token|secret|pass|pwd|credential|auth", re.I)
+URL_WITH_PASSWORD = re.compile(r"\w+://[^/\s@]*:[^/\s@]+@")
 
 
 def fail(message: str) -> "None":
     sys.stderr.write(f"stride-ideation: {message}\n")
     sys.exit(1)
+
+
+def env_files() -> "Iterator[str]":
+    """The .env files of this project, which the agents' `read` refuses."""
+    root = os.getcwd()
+    while not os.path.exists(os.path.join(root, ".git")):
+        above = os.path.dirname(root)
+        if above == root:
+            root = os.getcwd()
+            break
+        root = above
+    for folder, folders, names in os.walk(root):
+        folders[:] = sorted(set(folders) - SKIPPED_DIRS)
+        for name in sorted(names):
+            low = name.lower()
+            if (low.endswith(".env") or ".env." in low) and not low.endswith(".env.example"):
+                yield os.path.relpath(os.path.join(folder, name))
+
+
+def secrets_in(path: str) -> "Iterator[tuple[str, str]]":
+    """Each (name, value) of an .env file that looks like a secret."""
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fp:
+            lines = fp.read().splitlines()
+    except OSError as exc:
+        fail(f"could not check that the batch holds no secret from {path}: {exc.strerror}")
+    for line in lines:
+        found = ENV_LINE.fullmatch(line)
+        if not found:
+            continue
+        name, value = found.groups()
+        quoted = re.match(r"""(["'])(.*?)\1""", value)
+        value = quoted[2] if quoted else re.split(r"\s+#", value)[0]
+        if URL_WITH_PASSWORD.match(value):
+            yield name, value
+        elif SECRET_NAME.search(name) and len(value) >= 12 and "://" not in value and not re.search(r"\s", value):
+            yield name, value
+
+
+def strings_in(value: Any) -> "Iterator[str]":
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from strings_in(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings_in(item)
 
 
 def validate(path: str) -> "None":
@@ -191,6 +256,16 @@ def validate(path: str) -> "None":
                         f"{task_idx} — array-index dependencies must point "
                         f"to an earlier sibling"
                     )
+
+    # (f) secret_in_batch
+    text = "\n".join(strings_in(doc))
+    for env_file in env_files():
+        for name, secret in secrets_in(env_file):
+            if secret in text:
+                fail(
+                    f"the batch holds the value of {name} from {env_file} — "
+                    f"remove it from the batch before you retry"
+                )
 
     # All checks passed.
 

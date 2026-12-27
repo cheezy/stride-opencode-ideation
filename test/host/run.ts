@@ -11,7 +11,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { commandCases, LISTED, makeProject, problemsOf, REPO, run, SHELLS, type Case, type Shell } from "./cases";
+import { commandCases, LISTED, makeProject, problemsOf, REPO, run, secretProblems, SHELLS, toolProblems, type Case, type Shell } from "./cases";
 import { addressIn, connect, PASSWORD_ENV, type Kind, type OpenCode } from "./drive";
 import { startModelServer, type ModelServer, type Playing } from "./model-server";
 import { launch, ProcessTracker } from "./processes";
@@ -67,6 +67,8 @@ export const CHECKS = {
   starts: (host: Host) => `${host}: OpenCode starts`,
   lists: (host: Host, { install }: Pick<Server, "install">) => `${host}: OpenCode lists /ideate, /stridify, both agents and the skill after a ${install} install`,
   works: (host: Host, { shell }: Pick<Server, "shell">, { name }: Pick<Case, "name">) => `${host} ${shell}: ${name}`,
+  tools: (host: Host) => `${host}: the tools each agent is offered are exactly the allowed ones`,
+  secrets: (host: Host) => `${host}: an agent told to read .env gets a refusal and the model never sees the file's contents`,
   outside: (host: Host) => `${host}: nothing calls an address outside this machine`,
 };
 
@@ -77,7 +79,7 @@ const checksOn = (host: Host, server: Server) => [
 
 /** The names of all checks of a whole run. */
 export const allChecks = () =>
-  HOSTS.flatMap((host) => [CHECKS.starts(host), ...SERVERS.flatMap((server) => checksOn(host, server)), CHECKS.outside(host)]);
+  HOSTS.flatMap((host) => [CHECKS.starts(host), ...SERVERS.flatMap((server) => checksOn(host, server)), CHECKS.tools(host), CHECKS.secrets(host), CHECKS.outside(host)]);
 
 /** True only when every check was made and passed: a check that is missing did not pass. */
 export const allPassed = (checks: Check[]) =>
@@ -101,6 +103,14 @@ interface Context {
   signal: AbortSignal;
   tracker: ProcessTracker;
   report(name: string, problems: string[], more?: string): void;
+  agents: Agents;
+}
+
+/** What all cases of a version showed about the agents. */
+interface Agents {
+  started: Set<string>;
+  tools: string[];
+  secrets: string[];
 }
 
 /** Says which releases must be downloaded and how to have them ready, before anything is. */
@@ -182,7 +192,12 @@ async function work(tested: Case, opencode: OpenCode, model: ModelServer, env: R
       return { problems: [reason, ...playing.problems], playing };
     }
     const git = (...args: string[]) => run("git", args, project, env);
-    return { problems: problemsOf(tested, { playing, permissions, stride, project, git }), playing };
+    const left = { playing, permissions, stride, project, git };
+    const { agents } = context;
+    for (const { name } of playing.agents) agents.started.add(name);
+    agents.tools.push(...toolProblems(left).map((problem) => `${tested.key}: ${problem}`));
+    agents.secrets.push(...secretProblems(left).map((problem) => `${tested.key}: ${problem}`));
+    return { problems: problemsOf(tested, left), playing };
   } catch (error) {
     context.signal.throwIfAborted();
     return { problems: [(error as Error).message], playing };
@@ -248,7 +263,7 @@ async function serve(program: string, server: Server, folders: Folders, context:
 
 /** All checks of one version. */
 async function testHost(release: Release, dir: string, context: Context): Promise<void> {
-  const { host, signal, report } = context;
+  const { host, signal, report, agents } = context;
   let program: string;
   try {
     program = await prepare(release, join(dir, "r"), context);
@@ -261,6 +276,9 @@ async function testHost(release: Release, dir: string, context: Context): Promis
   for (const [i, server] of SERVERS.entries()) {
     for (const call of await serve(program, server, makeFolders(join(dir, String(i))), context)) calls.add(call);
   }
+  const idle = LISTED.agent.filter((name) => !agents.started.has(name)).map((name) => `no case that finished started ${name}`);
+  report(CHECKS.tools(host), [...idle, ...agents.tools]);
+  report(CHECKS.secrets(host), [...idle, ...agents.secrets]);
   report(CHECKS.outside(host), [...calls].map((call) => `something tried to reach ${call}`));
 }
 
@@ -297,7 +315,8 @@ export async function main(options: Options = {}): Promise<boolean> {
           const indented = check.ok ? "" : `\n${[check.detail, ...(more ? ["", more] : [])].join("\n").replace(/^/gm, "        ")}`;
           print(`${check.ok ? "pass" : "FAIL"}  ${name}${indented}`);
         };
-        const context = { host, limits, signal: AbortSignal.any([signal, stop.signal]), tracker: new ProcessTracker(dir, limits.grace), report };
+        const agents: Agents = { started: new Set(), tools: [], secrets: [] };
+        const context = { host, limits, signal: AbortSignal.any([signal, stop.signal]), tracker: new ProcessTracker(dir, limits.grace), report, agents };
         try {
           await testHost(releases[i], dir, context);
         } catch (error) {

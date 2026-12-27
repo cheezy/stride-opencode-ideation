@@ -272,6 +272,24 @@ try {
 '@
     Assert-FailsWith "(d) a non-object task fails" $f "goals[0].tasks[0] must be an object"
 
+    # (f) secret_in_batch: the check itself is Python, so two cases show it runs here.
+    $project = Join-Path $TMP 'project'
+    New-Item -ItemType Directory -Force (Join-Path $project '.git') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $project '.env'), "API_KEY=made-up-key-0001`nAPP_NAME=made-up-name-0002`n")
+    Push-Location $project
+    try {
+        $f = Write-Fixture 'secret.json' @'
+{"goals": [{"title": "made-up-key-0001", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}
+'@
+        Assert-FailsWith '(f) a key from .env fails' $f 'the value of API_KEY from .env'
+        $f = Write-Fixture 'no_secret.json' @'
+{"goals": [{"title": "made-up-name-0002", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}
+'@
+        Assert-Ok "(f) a value whose name is no secret's passes" $f
+    } finally {
+        Pop-Location
+    }
+
     foreach ($fx in (Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'fixtures') -Filter '*-stride-batch.json' | Sort-Object Name)) {
         Assert-Ok "fixture still validates: $($fx.Name)" $fx.FullName
     }

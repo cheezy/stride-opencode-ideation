@@ -315,9 +315,19 @@ Do NOT use the raw `$REQUIREMENTS_PATH` as `SOURCE_SPEC` — it depends on the u
 
 ### Step 7: Dispatch the `requirements-decomposer` custom agent
 
-Read the full content of the requirements doc and dispatch the requirements-decomposer custom agent by calling OpenCode's `task` tool with `subagent_type: "requirements-decomposer"`, a short `description` (e.g. `Decompose requirements doc`) and the prompt below — never with an `@name` mention, which only a user's own prompt turns into an agent call. The dispatch is wrapped in a **bounded retry loop** so the command survives a transient provider overload (HTTP 529 Overloaded, or an `overloaded` error from whichever model provider OpenCode uses) or a network failure. Subagent dispatch has no side effects on the Stride API — a retried call cannot double-create anything — so retrying it is safe in a way that retrying the Step 9 POST is not.
+Print the requirements doc with the block below and dispatch the requirements-decomposer custom agent by calling OpenCode's `task` tool with `subagent_type: "requirements-decomposer"`, a short `description` (e.g. `Decompose requirements doc`) and the prompt below — never with an `@name` mention, which only a user's own prompt turns into an agent call. The dispatch is wrapped in a **bounded retry loop** so the command survives a transient provider overload (HTTP 529 Overloaded, or an `overloaded` error from whichever model provider OpenCode uses) or a network failure. Subagent dispatch has no side effects on the Stride API — a retried call cannot double-create anything — so retrying it is safe in a way that retrying the Step 9 POST is not.
 
-Call the `task` tool (`subagent_type: "requirements-decomposer"`) with a prompt consisting of the requirements doc text, fenced inside a "Requirements document:" block — the subagent's primary input.
+Call the `task` tool (`subagent_type: "requirements-decomposer"`) with a prompt consisting of the requirements doc text, fenced inside a "Requirements document:" block — the subagent's primary input. With `--goal`, Step 7e's block prints the text instead of this one:
+
+```bash
+# Carried forward: REQUIREMENTS_PATH
+[ -z "${ZSH_VERSION:-}" ] || { unsetopt err_exit err_return; unalias -a; unfunction -m '*'; }
+: "${REQUIREMENTS_PATH:?stride-ideation: REQUIREMENTS_PATH was not carried forward from Step 1}"
+# The text for the prompt, with every @ in backquotes.
+\sed 's/@/`@`/g' < "$REQUIREMENTS_PATH" || exit 1
+```
+
+**Use the text exactly as printed, with every `@` as `` `@` ``.** OpenCode 1 attaches the file that an `@path` in an agent's prompt names — also `.env`, or a file outside the project — without asking and whatever the agent's permissions say. An `@` after a backquote is left alone.
 
 The subagent receives the requirements doc as its input (it may `read`/`grep` the project the doc names to ground `key_files`, marking unconfirmed paths as proposed; no Stride API access, no clarifying-question loop). Its prompt at `agents/requirements-decomposer.md` documents the decomposition methodology, the canonical batch JSON shape, and the output contract.
 
@@ -406,16 +416,18 @@ When `GOAL_SLUG` is set, build a scoped prompt in two layers:
    else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
    . "$STI_LIB/filename.sh" || exit 1
 
-   sti_scope_doc_to_seam "$REQUIREMENTS_PATH" "$GOAL_INDEX" || exit 1
+   SCOPED_DOC="$(sti_scope_doc_to_seam "$REQUIREMENTS_PATH" "$GOAL_INDEX")" || exit 1
+   # Every @ in backquotes, as in Step 7's block and for the same reason.
+   printf '%s\n' "$SCOPED_DOC" | \sed 's/@/`@`/g'
    ```
 
-   Its stdout is `SCOPED_DOC`. It goes into the dispatch prompt only — never paste it back into a `bash` call.
+   Its stdout is the document for the prompt; keep every `` `@` `` as printed. It goes into the dispatch prompt only — never paste it back into a `bash` call.
 
 2. **Prompt directive.** Prepend a one-line directive above the `Requirements document:` fence telling the subagent the target surface verbatim, so a contract regression in the subagent (it ignores the scoped section and emits all seams it can infer) is at least called out explicitly:
 
    > `Decompose ONLY the surface named "<GOAL_NAME>" (item <GOAL_INDEX> in the Decomposition seams section). Produce a single-goal batch JSON; do NOT emit other surfaces even if mentioned.`
 
-The dispatch's `prompt` is then the directive line + a blank line + `Requirements document:` + a blank line + the fenced contents of `$SCOPED_DOC`. The on-disk JSON written in Step 8 must still satisfy the validator at `lib/validate_batch.py` — root-key `goals` with at least one entry. In `--goal` mode the validator's check (c) `empty_goals` still applies; a multi-goal output is shape-valid (the validator does not enforce single-goal-ness), so semantic correctness rests on the directive + the surgery.
+The dispatch's `prompt` is then the directive line + a blank line + `Requirements document:` + a blank line + the fenced text that block printed. The on-disk JSON written in Step 8 must still satisfy the validator at `lib/validate_batch.py` — root-key `goals` with at least one entry. In `--goal` mode the validator's check (c) `empty_goals` still applies; a multi-goal output is shape-valid (the validator does not enforce single-goal-ness), so semantic correctness rests on the directive + the surgery.
 
 The reduced prompt size has a second benefit beyond intent: it lowers the per-dispatch token count, which correlates with both a lower risk of provider-overload errors and shorter roundtrips — one of the two motivations behind this flag's existence.
 
@@ -551,6 +563,7 @@ The validator enforces these named checks, in order (`lib/validate_batch.py`'s h
 | (c) `empty_goals` | `goals` missing, not an array, or empty | `root.goals is an empty array — the decomposer returned no goals` |
 | (d) `goal_missing_field` | A goal lacks `title`, `type`, or `tasks`; or a task is not an object with a non-empty string `title` and a `type` of `work` or `defect` (a task typed `goal` fails) | `goals[0].tasks[1] is missing required field 'type'` |
 | (e) `bad_dependency_index` | A task's `dependencies[]` index is out of range, negative, or a forward / self reference | `goals[0].tasks[1].dependencies references index 5 but goal only has 2 tasks (valid indices 0..1)` |
+| (f) `secret_in_batch` | The batch holds the value of a key, token or password from one of the project's `.env` files | `the batch holds the value of API_KEY from config/.env.production` |
 
 A validation failure here is a **subagent regression** — the requirements-decomposer agent's contract guarantees a valid root-key=`goals` JSON. If you see one, the agent's prompt has drifted; surface the validator message verbatim and stop. Beyond each task's `title` and `type`, the validator does NOT check per-task Stride-API field shapes — those are the decomposer agent's responsibility, and any slip-through surfaces as a verbatim 422 in Step 9.
 

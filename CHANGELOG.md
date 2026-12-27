@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security — the agents have only the tools they need, and cannot read secret files (D560)
+
+- **`requirements-decomposer` and `requirements-reviewer` read `.env` without asking.** Their `tools:` map turned into a rule that allows every file, after OpenCode's own rule that asks before it reads `.env`. They now have a `permission` block that refuses `.env`, `.env.*` and `.stride_auth.md` in any folder and still reads `.env.example`.
+- **In OpenCode 2 they could start another agent, which could run commands.** The map switched off only the tools it named. The block now denies every tool first and then allows `read` and `grep`, so a tool that a later version adds is off too. Settings in a project's `opencode.json` that allow everything, for all agents or for these two by name, do not change that; OpenCode 1 needs a second deny-all entry, `"**"`, for it. The README names the one rule that still does.
+- **In OpenCode 1, `@.env` in a requirements document sent that file to the model.** OpenCode 1 attaches the file that an `@path` in an agent's prompt names, without asking and whatever the agent's permissions say. `/stridify` and `/ideate` now give the agents every `@` in backquotes, which prevents it.
+- **In OpenCode 1 the agents could read OpenCode's saved tool output**, which can hold what an earlier command printed. The block now refuses its normal folder.
+- **`/stridify` refuses a batch that holds a secret from an `.env` file.** `lib/validate_batch.py` has a new check, `secret_in_batch`, for the values of keys, tokens and passwords, and names the key and file but not the value.
+- **Search can still return a line from a secret file.** OpenCode has no rule that prevents it. The README's new section "What the agents can and cannot do" says what that means for you, and the reviewer's text now tells it, as the decomposer's did, never to read or search such files.
+- New suite `lib/test-agents.sh` checks each agent file's block and fails on 21 broken copies. The host test starts both agents in OpenCode 1.19.6 and 2.6.7, checks which tools they are offered and that no made-up secret reaches them, and has them try to get past their limits.
+
 ### Added — a test inside the real OpenCode programs (W3396)
 
 - **`bun test/host/run.ts` installs the bundle and works its commands in OpenCode 1.19.6 and 2.6.7.** The quick suites run the helpers and bash blocks by themselves, so they passed while `/stridify` failed at once in a person's OpenCode. This run checks that OpenCode lists both commands, both agents and the skill after a project and a global install, and works `/stridify` (whole, `--goal`, `--batch`) and `/ideate` (new, `--continue`) in bash and zsh, plus a refused, a failed, an unreachable and a declined upload.

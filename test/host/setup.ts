@@ -131,7 +131,8 @@ export function makeFolders(root: string): Folders {
 const xdg = ({ home }: Folders) => ({
   // Not another name: the installer and the plugin look in ~/.config/opencode.
   XDG_CONFIG_HOME: join(home, ".config"),
-  XDG_DATA_HOME: join(home, "d"),
+  // Nor this one: the agents' rules refuse ~/.local/share/opencode/tool-output.
+  XDG_DATA_HOME: join(home, ".local/share"),
   XDG_STATE_HOME: join(home, "s"),
   XDG_CACHE_HOME: join(home, "k"),
 });

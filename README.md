@@ -165,6 +165,28 @@ Validates the requirements doc's seven sections, preflights `.stride_auth.md`, a
 - **`requirements-reviewer`** agent — advisory gap review of a draft doc; reports only, never edits.
 - **`requirements-decomposer`** agent — turns a committed doc into a single fenced batch JSON; no prose.
 
+### What the agents can and cannot do
+
+Both agents read project files, and a file's text can try to steer them, so OpenCode itself holds them to these limits, whatever they are told. The limits are the `permission` block at the top of each file in `agents/`:
+
+- **They have two tools, `read` and `grep`.** Every other tool is off, also one that a later OpenCode adds. They cannot run a command, write a file, use the web or start another agent.
+- **They cannot leave the project directory**, except through a link in it.
+- **`read` refuses secret files:** `.env`, `.env.` with anything after it, other names that end in `.env`, and `.stride_auth.md`, in any folder. `.env.example` stays readable.
+
+**The limits do not hide a secret file from search.** OpenCode checks the text an agent searches for, not the file it finds it in, so `grep` can still return a line from `.env` or `.stride_auth.md`. A search of the whole project skips the files in your `.gitignore`, but one that names the file or a pattern such as `.env*` does not. The agents' own text tells them never to do this; a hostile file could talk them out of it.
+
+Other ways past the limits:
+
+- A link with another name that points to a secret file.
+- On a Mac, a name in other letters that the disk takes for the same, such as `.ENV` in OpenCode 1.
+- In OpenCode 1, your answer "always" when OpenCode asks to read `.env` or to leave the project. It then holds for the agents too. Answer "once" instead, or start a new session before you run a command here.
+- In OpenCode 1, a rule `"**"` for one of these two agents in the project's own `opencode.json`. Other settings there cannot open more, but one that names an agent's `read` or `grep` switches that tool off.
+- In OpenCode 1, the folder where it saves long tool output, when you set `XDG_DATA_HOME`. In its normal place, `~/.local/share/opencode`, the agents cannot open it.
+
+What this means for you: a line an agent finds goes to your model provider, and could end up in the document or batch, which is committed and sent to Stride. `/stridify` refuses a batch that holds your Stride token or the value of a key, token or password from one of the project's `.env` files, but not one that an agent reworded, and nothing takes back what went to the model provider. Keep real secrets out of a project whose files you do not trust before you run `/ideate` or `/stridify` in it, and look at what an agent wrote before you approve it. To take search away as well, remove `grep: allow` from your installed copies of the two agent files; the agents can then only list folders and open files one by one.
+
+**`@` in a requirements document.** OpenCode 1 attaches the file that an `@path` in an agent's prompt names, also `.env`, without asking. The commands therefore give the agents each `@` in backquotes, which prevents it. When you start one of the agents yourself with a document's text, do the same.
+
 ## Testing
 
 The quick suites run the helpers and the commands' bash blocks by themselves, without OpenCode:
@@ -182,7 +204,7 @@ bun test ./test/host      # the tests of the host test's own parts, without Open
 
 It needs [Bun](https://bun.sh), `git`, `curl`, `python3`, `zsh`, and `unzip` and `lsof` on macOS or `tar` on Linux. It exits with 0 only when every case passed in both versions.
 
-- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question.
+- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question. In each case that starts an agent, the agent first tries to read secret files and OpenCode's saved tool output, run a command, write a file and start another agent; its document names secret files with `@`, and one of the projects has settings that allow everything.
 - **What it downloads.** The two pinned OpenCode releases, about 180 MB together, from OpenCode's GitHub releases, into a temporary folder. Each is checked against its pinned checksum before it is unpacked. To download them only once, save them as `<folder>/<version>/<file name>` (the run prints the names and addresses) and name the folder:
 
   ```bash

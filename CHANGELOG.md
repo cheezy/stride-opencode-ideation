@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — a test inside the real OpenCode programs (W3396)
+
+- **`bun test/host/run.ts` installs the bundle and works its commands in OpenCode 1.19.6 and 2.6.7.** The quick suites run the helpers and bash blocks by themselves, so they passed while `/stridify` failed at once in a person's OpenCode. This run checks that OpenCode lists both commands, both agents and the skill after a project and a global install, and works `/stridify` (whole, `--goal`, `--batch`) and `/ideate` (new, `--continue`) in bash and zsh, plus a refused, a failed, an unreachable and a declined upload.
+- It uses a scripted model and a stand-in Stride API on `127.0.0.1`, a temporary home and a made-up token, and removes everything it made. It stops at its start, with the reason, when OpenCode settings above the temporary folder or a proxy could change the result. It downloads the two pinned releases, or takes them from the folder that `OPENCODE_RELEASES_DIR` names. The README's new Testing section describes it. It is not part of the quick suites.
+
 ### Fixed — `/stridify` and `/ideate` work when the shell is zsh (D559)
 
 OpenCode runs commands in the person's own shell, which is zsh on a Mac.

@@ -165,6 +165,35 @@ Validates the requirements doc's seven sections, preflights `.stride_auth.md`, a
 - **`requirements-reviewer`** agent — advisory gap review of a draft doc; reports only, never edits.
 - **`requirements-decomposer`** agent — turns a committed doc into a single fenced batch JSON; no prose.
 
+## Testing
+
+The quick suites run the helpers and the commands' bash blocks by themselves, without OpenCode:
+
+```bash
+for suite in lib/test-*.sh; do bash "$suite" || break; done
+```
+
+They cannot show that OpenCode finds the bundle or that its commands work there. The host test does: it installs the bundle with `install.sh` and works `/ideate` and `/stridify` inside a real OpenCode 1 and a real OpenCode 2.
+
+```bash
+bun test/host/run.ts      # both OpenCode versions, about a minute
+bun test ./test/host      # the tests of the host test's own parts, without OpenCode
+```
+
+It needs [Bun](https://bun.sh), `git`, `curl`, `python3`, `zsh`, and `unzip` and `lsof` on macOS or `tar` on Linux. It exits with 0 only when every case passed in both versions.
+
+- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question.
+- **What it downloads.** The two pinned OpenCode releases, about 180 MB together, from OpenCode's GitHub releases, into a temporary folder. Each is checked against its pinned checksum before it is unpacked. To download them only once, save them as `<folder>/<version>/<file name>` (the run prints the names and addresses) and name the folder:
+
+  ```bash
+  OPENCODE_RELEASES_DIR=~/opencode-releases bun test/host/run.ts
+  ```
+
+- **What it touches.** A scripted model and a stand-in for the Stride API answer on `127.0.0.1`. The home, the settings and the projects are temporary and the token is made up, so it reads no OpenCode settings, account or `.stride_auth.md` of yours, and it leaves a running OpenCode alone. OpenCode 2 also reads settings in the folders above a project, so the run stops at its start when there are any above your temporary folder (`TMPDIR`), and names them. It also stops there when an `HTTP_PROXY` of yours would get its requests to OpenCode; add `127.0.0.1` to `NO_PROXY` then. It opens its terminals' sockets in `/tmp/opencode-pty-<your user id>`; they are gone at the end, and so is that folder if the run made it. An address anywhere else that something calls through the usual proxy variables is refused and fails the run. At the end, also after Ctrl-C, it stops what it started and removes its folder; only `kill -9` prevents that.
+- **What it does not cover.** What a real model writes or whether it follows the command's text: the model is scripted. Nor `--yes`, `--input`, the decomposer's retries and their fallback file, taking up or dropping an unfinished `/ideate` draft, commands worked from a global install, `install.ps1` and the PowerShell helpers, and OpenCode versions other than the pinned ones. It does not look for the machine-wide settings that an administrator can set for OpenCode.
+
+To move to a newer OpenCode, change the version and checksums in `RELEASES` in `test/host/setup.ts`.
+
 ## How this relates to `stride-opencode`
 
 [`stride-opencode`](https://github.com/cheezy/stride-opencode) covers the **task lifecycle** (claiming, hook execution via its TypeScript plugin, completion). This extension covers **ideation** — turning a fuzzy idea into a requirements doc and seeding a Stride backlog from it. A typical full loop installs both: `/ideate` → `/stridify` here, then claim and ship the resulting tasks with `stride-opencode`.

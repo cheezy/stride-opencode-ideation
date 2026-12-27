@@ -1,0 +1,420 @@
+// The cases (W3396): the project each works in, the script the model follows,
+// and what must be true afterwards. A script runs the command's own bash
+// blocks, taken from the text OpenCode sent to the model, not from this
+// checkout: so it runs what a person's OpenCode would run.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { agentMark, type Action, type Play, type Playing, type Script } from "./model-server";
+import { TOKEN, type Answer, type StrideServer } from "./stride-server";
+
+export const REPO = resolve(import.meta.dir, "../..");
+const inRepo = (path: string) => readFileSync(join(REPO, path), "utf8");
+const withoutFrontmatter = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
+
+export type Shell = "bash" | "zsh";
+export const SHELLS: Record<Shell, string> = { bash: "/bin/bash", zsh: "zsh" };
+
+// --- The project ---
+
+export function run(program: string, args: string[], cwd: string, env: Record<string, string>): string {
+  const { status, error, stdout, stderr } = spawnSync(program, args, { cwd, env, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" });
+  if (status !== 0) throw new Error(`${program} ${args.join(" ")} failed: ${error ?? stderr + stdout}`);
+  return stdout;
+}
+
+/** A person's project: a git repository with the documents, credentials for `strideUrl`, and a file staged but not committed. */
+export function makeProject(project: string, env: Record<string, string>, strideUrl: string, documents: Record<string, string>): void {
+  const write = (name: string, content: string) => {
+    mkdirSync(dirname(join(project, name)), { recursive: true });
+    writeFileSync(join(project, name), content);
+  };
+  for (const [name, content] of Object.entries(documents)) write(name, content);
+  write(".gitignore", ".stride_auth.md\n");
+  write(".stride_auth.md", `- **API URL:** \`${strideUrl}\`\n- **API Token:** \`${TOKEN}\`\n`);
+  write(STAGED, "not committed\n");
+  const git = (...args: string[]) => run("git", args, project, env);
+  git("init", "-q");
+  git("config", "user.name", "Host test");
+  git("config", "user.email", "host-test@example.invalid");
+  git("add", "--", ".", `:!${STAGED}`);
+  git("commit", "-q", "-m", "start");
+  git("add", STAGED);
+}
+/** The file the person had staged. No command may commit it. */
+const STAGED = "other.txt";
+
+// --- The command's bash blocks ---
+
+/** The bash blocks of a command's text, without the indentation of the list they stand in. */
+export const bashBlocks = (text: string) =>
+  [...text.matchAll(/^( *)```bash\n([\s\S]*?)^\1```/gm)].map(([, indent, block]) => block.replaceAll(new RegExp(`^${indent}`, "gm"), ""));
+
+const quoted = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** What a shell prints when a block is not right for it. */
+const SHELL_ERROR = /command not found|syntax error|parse error|bad substitution|no matches found|unbound variable/;
+/** What the plugin says when nothing is wrong. */
+const NO_ERROR = /^stride-ideation: (--batch ships .* as-is\.|auth file OK )/;
+
+/** The first line that tells of a failure. */
+export const errorIn = (result: string) =>
+  result.split("\n").find((line) => SHELL_ERROR.test(line) || (line.startsWith("stride-ideation:") && !NO_ERROR.test(line)));
+
+/** Follows a command as its text says: one shell call for each block, with the values the earlier ones printed. */
+export class Command {
+  constructor(
+    private readonly text: string,
+    readonly values: Record<string, string>,
+  ) {}
+
+  /** Runs the one block that holds `marker`, with its "Carried forward" values set. */
+  *block(marker: string, mayFail = false): Generator<Action, string, string> {
+    const found = bashBlocks(this.text).filter((block) => block.includes(marker));
+    if (found.length !== 1) throw new Error(`${found.length} bash blocks of the command hold ${JSON.stringify(marker)}, not 1`);
+    const [block] = found;
+    const carried = (/^# Carried forward: (.*)$/m.exec(block)?.[1] ?? "").replace(/\([^)]*\)/g, "").match(/[A-Z_]{4,}/g) ?? [];
+    const lines = carried.map((name) => {
+      if (!(name in this.values)) throw new Error(`the block with ${JSON.stringify(marker)} needs ${name}, which no step before it printed`);
+      return `${name}=${quoted(this.values[name])}\n`;
+    });
+    const result = yield { do: "shell", command: lines.join("") + block };
+    for (const [, name, value] of result.matchAll(/^carry: ([A-Z_]+)=(.*)$/gm)) this.values[name] = value;
+    const error = mayFail ? undefined : errorIn(result);
+    if (error) throw new Error(`the block with ${JSON.stringify(marker)} failed: ${error}`);
+    return result;
+  }
+}
+
+/** Fails when OpenCode ran its commands in another shell than its environment names. */
+function* checkShell(shell: Shell): Generator<Action, void, string> {
+  const result = yield { do: "shell", command: 'echo "shell:${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"' };
+  if (!result.includes(`shell:${shell}`)) throw new Error(`OpenCode does not run commands in ${shell}: ${result.trim()}`);
+}
+
+function* write(path: string, content: string): Generator<Action, void, string> {
+  const result = yield { do: "write", path, content };
+  if (!existsSync(path) || readFileSync(path, "utf8") !== content) throw new Error(`OpenCode did not write ${path}: ${result}`);
+}
+
+/** Asks the user, and gives the option that OpenCode says they chose. */
+function* choose(question: string, options: string[], answer: string): Generator<Action, string, string> {
+  const result = yield { do: "ask", question, options, answer };
+  const chosen = options.filter((option) => result.replace(question, "").includes(option));
+  if (chosen.length !== 1) throw new Error(`the answer to the question is not one of its options: ${result}`);
+  return chosen[0];
+}
+
+/** Launches an agent and gives the JSON it answered in a fence. */
+function* agentJson(name: string, key: string, text: string): Generator<Action, any, string> {
+  const result = yield { do: "agent", name, prompt: `${agentMark(name, key)}\n\n${text}` };
+  const json = /```json\n([\s\S]*?)\n```/.exec(result)?.[1];
+  if (!json) throw new Error(`${name} did not answer with its JSON block: ${result.slice(0, 500)}`);
+  return JSON.parse(json);
+}
+
+const fenced = (value: unknown) => `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
+
+// --- The fixtures ---
+
+const FIXTURE = "fixtures/2026-05-12T120000-dark-mode-toggle";
+const { goals, decomposition_notes } = JSON.parse(inRepo(`${FIXTURE}-stride-batch.json`));
+/** What the decomposer answers. */
+const DECOMPOSED = { decomposition_notes, goals };
+const TASKS: number = goals.flatMap((goal: { tasks: unknown[] }) => goal.tasks).length;
+const SEAMS = "\n## Decomposition seams\n\n1. **Kanban app** - holds the tokens\n2. **Plugin side** - reads them\n";
+const DOCUMENT = inRepo(`${FIXTURE}-requirements.md`) + SEAMS;
+const STAMP = "2026-05-12T120000";
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+// --- The scripts ---
+
+const YES = "Create them";
+const NO = "Do not create";
+
+/** Steps 8.5 and 9 of /stridify: the preview, the question, and then the upload or the line for a no. */
+function* approveAndShip(command: Command, answer: string, uploadFails = false): Generator<Action, void, string> {
+  const preview = yield* command.block("Goals and tasks to be created");
+  if (!preview.includes(goals[0].title)) throw new Error(`the preview does not name the goal: ${preview}`);
+  const chosen = yield* choose("Create these goals and tasks in Stride?", [YES, NO], answer);
+  // Its last line, not only a part of it: the check of the payload calls the same script.
+  if (chosen === YES) yield* command.block('ship.sh" "$BATCH_PATH"\n', uploadFails);
+  else yield* command.block("declined. The batch JSON", true);
+}
+
+function stridify(key: string, shell: Shell, project: string, path: string, goal: string): Play {
+  return {
+    key,
+    agents: { "requirements-decomposer": fenced(DECOMPOSED) },
+    *main(received): Script {
+      const command = new Command(received, { REQUIREMENTS_PATH: path, GOAL_ARG: goal, GOAL_SLUG: "" });
+      yield* checkShell(shell);
+      yield* command.block("check_sections.py");
+      yield* command.block("SEAM_COUNT=");
+      if (goal) yield* command.block("sti_resolve_goal");
+      yield* command.block("--check-auth");
+      yield* command.block("carry: SOURCE_TS=");
+      yield* command.block("carry: SLUG_FOR_PATH=");
+      yield* command.block("carry: SOURCE_SHA=");
+      yield* command.block("carry: SOURCE_SPEC=");
+      const document = goal ? yield* command.block("sti_scope_doc_to_seam") : DOCUMENT;
+      const batch = yield* agentJson("requirements-decomposer", key, `Requirements document:\n\n${document}`);
+      yield* write(join(project, ".stride/stridify-subagent-output.json"), JSON.stringify(batch));
+      yield* command.block('validate_batch.py" .stride/');
+      yield* command.block("RECHECKED_PATH=");
+      const { TARGET_PATH, SOURCE_SPEC, SOURCE_SHA } = command.values;
+      const stamped = { source_spec: SOURCE_SPEC, source_spec_sha256: SOURCE_SHA, ...batch };
+      yield* write(join(project, TARGET_PATH), JSON.stringify(stamped, null, 2));
+      yield* command.block("carry: BATCH_PATH=");
+      yield* approveAndShip(command, YES);
+    },
+  };
+}
+
+function shipBatch(key: string, shell: Shell, path: string, answer: string, uploadFails: boolean): Play {
+  return {
+    key,
+    *main(received): Script {
+      const command = new Command(received, { BATCH_PATH: path });
+      yield* checkShell(shell);
+      yield* command.block("--check-auth");
+      yield* command.block("--check-payload \"$BATCH_PATH\"");
+      yield* approveAndShip(command, answer, uploadFails);
+    },
+  };
+}
+
+function ideate(key: string, shell: Shell, project: string, topic: string, source: string): Play {
+  return {
+    key,
+    agents: { "requirements-reviewer": fenced({ verdict: "approved", summary: "No gaps.", issues: [] }) },
+    *main(received): Script {
+      const command = new Command(received, { TOPIC: topic, CONTINUE_PATH: source });
+      yield* checkShell(shell);
+      yield* command.block("carry: SESSION_TS=");
+      yield* command.block("carry: SLUG=");
+      if (topic) yield* choose(`Use the slug ${command.values.SLUG}?`, ["Keep it", "Change it"], "Keep it");
+      yield* command.block("refusing to overwrite");
+      yield* command.block("carry: FRESH_DRAFT_PATH=");
+      if (command.values.EXISTING_DRAFT) throw new Error(`a draft was there before the first: ${command.values.EXISTING_DRAFT}`);
+      const skill = yield { do: "skill", name: "stride-ideation" };
+      if (!skill.includes("# stride-ideation")) throw new Error(`OpenCode did not give the skill's text: ${skill.slice(0, 500)}`);
+      yield* choose("Who has the problem?", ["Night users", "Everybody"], "Night users");
+      command.values.DRAFT_PATH = command.values.FRESH_DRAFT_PATH;
+      yield* write(join(project, command.values.DRAFT_PATH), DOCUMENT);
+      const review = yield* agentJson("requirements-reviewer", key, `Review this draft:\n\n${DOCUMENT}`);
+      if (review.verdict !== "approved") throw new Error(`the review is not the reviewer's: ${JSON.stringify(review)}`);
+      yield* command.block("RECHECKED_PATH=");
+      yield* write(join(project, command.values.TARGET_PATH), DOCUMENT);
+      yield* command.block('sti_draft_clear "$DRAFT_PATH"');
+    },
+  };
+}
+
+// --- What must be true afterwards ---
+
+/** What a case left behind. */
+export interface Left {
+  playing: Playing;
+  permissions: string[];
+  stride: StrideServer;
+  project: string;
+  git(...args: string[]): string;
+}
+
+const differs = (what: string, expected: unknown, actual: unknown) =>
+  JSON.stringify(expected) === JSON.stringify(actual) ? [] : [`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`];
+const lacks = (what: string, text: string, ...parts: string[]) =>
+  parts.filter((part) => !text.includes(part)).map((part) => `${what} does not hold ${JSON.stringify(part)}: ${text.slice(-600)}`);
+const lines = (text: string) => text.split("\n").filter(Boolean);
+const lastResult = ({ playing }: Left) => playing.steps.at(-1)?.result ?? "";
+
+/** True of every command. */
+function commandProblems(left: Left, name: string, args: string): string[] {
+  const { playing, permissions, stride, git } = left;
+  const text = withoutFrontmatter(inRepo(`commands/${name}.md`)).replaceAll("$ARGUMENTS", () => args);
+  const shown = playing.steps.map(({ result }) => result).join("\n");
+  return [
+    ...playing.problems,
+    ...(playing.received.includes(text) ? [] : [`OpenCode changed the text of /${name}: ${firstDifference(text, playing.received)}`]),
+    ...playing.agents.flatMap(({ name: agent, system }) => {
+      const [line] = withoutFrontmatter(inRepo(`agents/${agent}.md`)).split("\n");
+      return system.includes(line) ? [] : [`${agent} ran without the plugin's text for it`];
+    }),
+    ...permissions.map((permission) => `OpenCode asked for leave: ${permission}`),
+    ...stride.unknown.map((request) => `a request to Stride that /${name} should not send: ${request}`),
+    ...(shown.includes(TOKEN) ? ["the token was shown to the model"] : []),
+    ...differs("the files that stay staged", [STAGED], lines(git("diff", "--cached", "--name-only"))),
+  ];
+}
+
+function firstDifference(expected: string, actual: string): string {
+  const all = expected.split("\n");
+  const line = all.findIndex((_, i) => !actual.includes(all.slice(0, i + 1).join("\n")));
+  return `the first other line is ${line + 1}, ${JSON.stringify(all[line])}`;
+}
+
+/** The one new commit must have this subject and hold only this file. */
+function commitProblems({ git }: Left, subject: string, file: string): string[] {
+  const [, ...added] = lines(git("log", "--reverse", "--format=%s"));
+  return [
+    ...differs("the new commits", [subject], added),
+    ...differs("the files in the commit", [file], lines(git("show", "--format=", "--name-only", "HEAD"))),
+  ];
+}
+
+function uploadProblems(left: Left): string[] {
+  const { posts } = left.stride;
+  if (posts.length !== 1) return [`${posts.length} batches were sent, not 1`];
+  const [{ authorization, contentType, body }] = posts;
+  return [
+    ...differs("the authorization", `Bearer ${TOKEN}`, authorization),
+    ...differs("the content type", "application/json", contentType),
+    // No other key: the notes and the audit fields are not Stride's.
+    ...differs("the batch sent", { goals }, JSON.parse(body)),
+    ...lacks("the result", lastResult(left), "G9001", `W${9000 + TASKS}`, "Batch shipped successfully."),
+  ];
+}
+
+export interface Case {
+  name: string;
+  /** Part of the project's folder name and of the command's arguments. */
+  key: string;
+  command: string;
+  args: string;
+  documents: Record<string, string>;
+  /** The Stride server's answer; without one it creates the goals. "none" is an address where nothing listens. */
+  answer?: Answer | "none";
+  play(project: string): Play;
+  /** What is wrong with what the case left behind. */
+  check(left: Left): string[];
+}
+
+const TITLE = "# Dark mode toggle";
+const requirementsPath = (key: string) => `docs/ideation/${STAMP}-${key}-requirements.md`;
+
+function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case {
+  const path = requirementsPath(key);
+  const args = goal ? `${path} --goal ${goal}` : path;
+  const slug = goal ? `${key}-kanban-app` : key;
+  const file = `docs/ideation/${STAMP}-${slug}-stride-batch.json`;
+  return {
+    name,
+    key,
+    command: "stridify",
+    args,
+    documents: { [path]: DOCUMENT },
+    play: (project) => stridify(key, shell, project, path, goal),
+    check(left) {
+      const sent = left.playing.agents.map(({ prompt }) => prompt).join("\n");
+      const batch = join(left.project, file);
+      if (!existsSync(batch)) return [`no batch file at ${file}`];
+      const { source_spec, source_spec_sha256 } = JSON.parse(readFileSync(batch, "utf8"));
+      return [
+        ...uploadProblems(left),
+        ...commitProblems(left, `stride-ideation: decomposition for ${key}${goal && " goal kanban-app"}`, file),
+        ...differs("source_spec", path, source_spec),
+        ...differs("source_spec_sha256", sha256(DOCUMENT), source_spec_sha256),
+        ...lacks("the decomposer's prompt", sent, TITLE, "**Kanban app**"),
+        ...differs("the decomposer got the other goal too", !goal, sent.includes("**Plugin side**")),
+      ];
+    },
+  };
+}
+
+function batchCase(name: string, key: string, shell: Shell, expect: { answer?: Answer | "none"; no?: boolean; says?: string[] } = {}): Case {
+  const path = `docs/ideation/${STAMP}-${key}-stride-batch.json`;
+  const content = JSON.stringify({ source_spec: "a.md", source_spec_sha256: "0".repeat(64), ...DECOMPOSED }, null, 2);
+  const { answer, no = false, says } = expect;
+  return {
+    name,
+    key,
+    command: "stridify",
+    args: `--batch ${path}`,
+    documents: { [path]: content },
+    answer,
+    play: () => shipBatch(key, shell, path, no ? NO : YES, answer !== undefined),
+    check: (left) => [
+      ...(says ? lacks("the result", lastResult(left), ...says) : uploadProblems(left)),
+      ...differs("how many batches were sent", no || answer === "none" ? 0 : 1, left.stride.posts.length),
+      ...differs("the batch file is as it was", true, readFileSync(join(left.project, path), "utf8") === content),
+      ...differs("the commits", ["start"], lines(left.git("log", "--format=%s"))),
+    ],
+  };
+}
+
+function ideateCase(name: string, key: string, shell: Shell, from: { topic: string; slug: string } | "document"): Case {
+  const again = from === "document";
+  const source = again ? requirementsPath(key) : "";
+  const topic = again ? "" : from.topic;
+  const slug = again ? key : from.slug;
+  return {
+    name,
+    key,
+    command: "ideate",
+    args: again ? `--continue ${source}` : topic,
+    documents: again ? { [source]: `${DOCUMENT}\nThe first version.\n` } : { "readme.txt": "a project\n" },
+    play: (project) => ideate(key, shell, project, topic, source),
+    check(left) {
+      const [file = "no file"] = lines(left.git("show", "--format=", "--name-only", "HEAD"));
+      const draft = left.playing.steps.find(({ action }) => action.do === "write")?.action as { path: string } | undefined;
+      return [
+        ...(new RegExp(`^docs/ideation/\\d{4}-\\d\\d-\\d\\dT\\d{6}-${slug}-requirements\\.md$`).test(file) ? [] : [`the document is ${file}`]),
+        ...commitProblems(left, `stride-ideation: ${again ? "refine requirements" : "requirements"} for ${slug}`, file),
+        ...(draft && existsSync(draft.path) ? ["the draft is still there"] : []),
+        ...(again ? differs("the first document is as it was", "", left.git("diff", "HEAD~1", "--", source)) : []),
+        ...differs("how many batches were sent", 0, left.stride.posts.length),
+      ];
+    },
+  };
+}
+
+const REFUSAL = { error: "validation failed", details: [{ index: 0, errors: { title: ["host test says no"] } }] };
+const CRASH = "host test server broke";
+
+/** The commands of one server, whose environment names `shell`. The uploads that fail do not depend on the shell. */
+export function commandCases(shell: Shell): Case[] {
+  const both = [
+    stridifyCase("/stridify, from a document to created goals", "hk-whole", shell),
+    stridifyCase("/stridify --goal 1 sends one batch, of that goal", "hk-goal", shell, "1"),
+    batchCase("/stridify --batch sends that one batch", "hk-batch", shell),
+    ideateCase("/ideate commits only its document for a new topic", "hk-topic", shell, {
+      topic: 'Ping users at $100 "hk-topic" & it\'s `late`',
+      slug: "ping-users-at-100-hk-topic-it-s-late",
+    }),
+    ideateCase("/ideate --continue commits only its new document", "hk-again", shell, "document"),
+  ];
+  if (shell === "zsh") return both;
+  return [
+    ...both,
+    batchCase("a refused upload (422) shows Stride's message and keeps the batch", "hk-refused", shell, {
+      answer: { status: 422, body: JSON.stringify(REFUSAL) },
+      says: ["HTTP 422", "host test says no"],
+    }),
+    batchCase("a server error (500) shows Stride's message and keeps the batch", "hk-crashed", shell, {
+      answer: { status: 500, body: CRASH },
+      says: ["HTTP 500", CRASH],
+    }),
+    batchCase("a server that is not there is told and keeps the batch", "hk-nobody", shell, {
+      answer: "none",
+      says: ["failed before the Stride API responded", "curl: ("],
+    }),
+    batchCase("a no at the question sends nothing", "hk-declined", shell, {
+      no: true,
+      says: ["no POST was attempted", "hk-declined-stride-batch.json"],
+    }),
+  ];
+}
+
+/** Everything wrong with a case; nothing when it passed. */
+export function problemsOf(tested: Case, left: Left): string[] {
+  return [...commandProblems(left, tested.command, tested.args), ...tested.check(left)];
+}
+
+/** What a person must find in OpenCode after an install. */
+export const LISTED = {
+  command: ["ideate", "stridify"],
+  agent: ["requirements-decomposer", "requirements-reviewer"],
+  skill: ["stride-ideation"],
+} as const;

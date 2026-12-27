@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `/stridify` fills in the fields that Stride grades, and catches a title the server refuses (D562)
+
+- **Tasks reached the board with empty review fields.** `requirements-decomposer` had no rule for the five fields that the review queue grades, no `security_considerations` in its task shape and no filled `testing_strategy` example. Its rules, its shape and every example now carry `acceptance_criteria`, `testing_strategy`, `security_considerations`, `pitfalls` and `patterns_to_follow` with real content.
+- **It now writes a `behaviour_test_matrix`** for each task with a unit or integration test for behaviour it adds or changes: all seven categories, or none and a sentence that says why. Stride refuses a batch with a partial one.
+- **One title over 255 characters made the server refuse the whole batch after your yes.** `lib/validate_batch.py` has a new check, `length_limit`, for the titles of goals and tasks and for each entry of `security_considerations`, counted in characters.
+- **It refuses a key it does not know beside `goals`**, and names it. The local audit fields may stand there.
+- **It warns, and goes on, about an empty graded field and about text shaped like a Stride token or a Bearer value.** The second names only the place. Where a message repeats a key, a type or a dependency from the batch, it shows only a short plain word, and the check for values from your `.env` files now runs before those checks. `/stridify` shows you the warnings before its question, also with `--batch`.
+- The three fixture batches carry the graded fields and pass without a warning. `lib/test-validate-batch.sh` and its PowerShell mirror cover every check and warning on both sides of its limit, `lib/test-agents.sh` checks the decomposer's examples and fails on 7 broken copies, and the host test runs `/stridify` with a field missing.
+
 ### Fixed — `/ideate` and `/stridify` follow OpenCode 2's tools and background agents (D561)
 
 - **The commands named only OpenCode 1's tools.** OpenCode 2 calls `bash` `shell` and `task` `subagent`, which takes the agent's name in `agent`. Both commands, the skill and `AGENTS.md` now name both and say to use the one the session offers.

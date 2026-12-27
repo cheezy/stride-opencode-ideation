@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for the limits in the front matter of agents/*.md.
+# Tests for agents/*.md: the limits in their front matter, and the decomposer's
+# filled examples.
 #
 # The agents read files whose text can try to steer them, so their limits must
 # not depend on what they are told. OpenCode takes the last rule that matches,
@@ -20,6 +21,11 @@
 #      a twin. Refuse the folder where OpenCode
 #      saves long tool output, which OpenCode 1 opens to every agent unless
 #      a rule names it.
+#
+# A model copies the examples it is shown. So every example of
+# requirements-decomposer.md must pass lib/validate_batch.py without a warning,
+# and each task's behaviour_test_matrix must have all seven categories, in order,
+# and name tests that its testing_strategy lists. A task without one says why.
 #
 # Broken copies prove that each rule fires. That OpenCode itself keeps these
 # limits is what `bun test/host/run.ts` shows.
@@ -43,12 +49,15 @@ if [ ! -d "$BUNDLE/agents" ]; then
   exit 0
 fi
 
-exec python3 -I - "$BUNDLE/agents" <<'PY'
+exec python3 -I - "$BUNDLE/agents" "$SCRIPT_DIR/validate_batch.py" <<'PY'
 import functools
 import itertools
+import json
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 
 ENTRY = re.compile(r'( +)("?)([^":\s]+)\2:(?: +(allow|ask|deny))?')
 
@@ -193,6 +202,58 @@ def check(text):
     return problems
 
 
+CATEGORIES = ["Happy path", "Boundary", "Error / exception", "Null / empty",
+              "Concurrency", "Lifecycle / wiring", "Contract / serialization"]
+
+
+def warnings_of(batch):
+    """What the validator says about a batch, in a project with no .env files."""
+    with tempfile.TemporaryDirectory() as folder:
+        (pathlib.Path(folder) / ".git").mkdir()
+        (pathlib.Path(folder) / "batch.json").write_text(json.dumps(batch), encoding="utf-8")
+        ran = subprocess.run([sys.executable, "-I", sys.argv[2], "batch.json"], cwd=folder, capture_output=True, text=True, encoding="utf-8")
+    return (ran.stdout + ran.stderr).splitlines() or ([f"exit {ran.returncode}"] if ran.returncode else [])
+
+
+def matrix_problems(task):
+    rows = task.get("behaviour_test_matrix")
+    if rows is None:
+        return [] if "No behaviour_test_matrix: " in task.get("description", "") else ["no matrix, and no reason for it"]
+    problems = []
+    if [row.get("category") for row in rows] != CATEGORIES:
+        problems.append("its matrix does not have the seven categories in order")
+    tests = {test for kind in ("unit_tests", "integration_tests", "manual_tests") for test in task["testing_strategy"].get(kind, [])}
+    for position, row in enumerate(rows):
+        where = f"row {position} of its matrix"
+        if row.get("position") != position or not row.get("behaviour"):
+            problems.append(f"{where} lacks its position or behaviour")
+        if row.get("status") == "not_applicable":
+            if not row.get("na_reason") or "test_name" in row:
+                problems.append(f"{where} does not say why it does not fit")
+        elif row.get("status") != "planned" or row.get("type") not in ("unit", "integration", "manual"):
+            problems.append(f"{where} has a wrong status or type")
+        elif row.get("test_name") not in tests:
+            problems.append(f"{where} names a test that testing_strategy does not list")
+    return problems
+
+
+def example_problems(text):
+    """What is wrong with the decomposer's rules and examples; nothing when they are right."""
+    if re.findall(r"^\d\. `(.+)`$", text, re.M) != CATEGORIES:
+        return ["its text does not list the seven categories"]
+    examples = [(part.split(":")[0], block) for part in re.split(r"^## ", text, flags=re.M) if part.startswith("Example ")
+                for block in re.findall(r"^```json\n(.*?)^```$", part, re.M | re.S)]
+    if len(examples) != 3:
+        return [f"it has {len(examples)} examples, not 3"]
+    problems = []
+    for name, block in examples:
+        batch = json.loads(block)
+        problems += [f"{name}: {line}" for line in warnings_of(batch)]
+        problems += [f"{name}, {task['title']}: {problem}" for goal in batch["goals"] for task in goal["tasks"]
+                     for problem in matrix_problems(task)]
+    return problems
+
+
 passed = failed = 0
 
 
@@ -277,6 +338,27 @@ for name, old, new, complaint in [
         continue
     problems = check(good.replace(old, new))
     expect(f"the check fails on a copy that {name}",
+           [] if any(complaint in problem for problem in problems) else [f"it said {problems}, not {complaint!r}"])
+
+# The decomposer's examples, and copies of it that are broken.
+decomposer = (pathlib.Path(sys.argv[1]) / "requirements-decomposer.md").read_text(encoding="utf-8")
+expect("every example task in the decomposer parses and passes the validator without a warning", example_problems(decomposer))
+ROW = next(line for line in decomposer.split("\n") if '"position": 4}' in line) + "\n"
+UNIT = '"test_name": "An event with an empty payload is stored"'
+for name, old, new, complaint in [
+    ("has a partial behaviour_test_matrix in an example", ROW, "", "does not have the seven categories"),
+    ("writes a category in another way", '{"category": "Null / empty", "behaviour": "A new', '{"category": "Null/empty", "behaviour": "A new', "does not have the seven categories"),
+    ("names a test that testing_strategy does not list", UNIT, '"test_name": "Another test"', "names a test that testing_strategy does not list"),
+    ("waives a row without a reason", '"na_reason": "This task only adds rows; marking as read is a later task", ', "", "does not say why it does not fit"),
+    ("leaves the matrix out without a reason", " No behaviour_test_matrix: only colour classes change.", "", "no matrix, and no reason for it"),
+    ("has an example with an empty graded field", '"security_considerations": ["None — only CSS classes change, no input or permission is touched"]\n', '"security_considerations": []\n', "security_considerations is missing or empty"),
+    ("has no rule for one category", "5. `Concurrency`\n", "", "does not list the seven categories"),
+]:
+    if decomposer.count(old) != 1:
+        expect(f"the check fails on a decomposer that {name}", [f"the file holds {old!r} {decomposer.count(old)} times, not once"])
+        continue
+    problems = example_problems(decomposer.replace(old, new))
+    expect(f"the check fails on a decomposer that {name}",
            [] if any(complaint in problem for problem in problems) else [f"it said {problems}, not {complaint!r}"])
 
 print(f"\n{passed} passed, {failed} failed")

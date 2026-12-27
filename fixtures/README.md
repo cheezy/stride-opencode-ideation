@@ -1,6 +1,6 @@
 # fixtures/
 
-Smoke-test and regression fixtures for the `stride-opencode-ideation` extension (OpenCode port of `cheezy/stride-ideation`). Each fixture pair (`*-requirements.md` + `*-stride-batch.json`) shares a timestamp prefix and demonstrates a different shape of decomposition output. The fixtures are copied from upstream (the three decomposition pairs' requirements docs have since been shape-upgraded in this port ahead of upstream — see the note below) so an OpenCode run of the `/stridify` command should produce comparable shapes when the `requirements-decomposer` agent is dispatched against the same requirements doc.
+Smoke-test and regression fixtures for the `stride-opencode-ideation` extension (OpenCode port of `cheezy/stride-ideation`). Each fixture pair (`*-requirements.md` + `*-stride-batch.json`) shares a timestamp prefix and demonstrates a different shape of decomposition output. The fixtures are copied from upstream (the three decomposition pairs' requirements docs have since been shape-upgraded in this port ahead of upstream — see the note below — so each batch keeps this port's own `source_spec_sha256`) so an OpenCode run of the `/stridify` command should produce comparable shapes when the `requirements-decomposer` agent is dispatched against the same requirements doc.
 
 The fixtures serve two purposes:
 
@@ -10,6 +10,8 @@ The fixtures serve two purposes:
 The fixtures are **not** training data. The decomposer prompt should produce these shapes from first principles, not by memorizing these specific outputs. If a prompt change requires rewriting these fixtures to match, that is a yellow flag — confirm the prompt change is more general than just "match the fixtures."
 
 ## The three pairs
+
+Every task in the three batches carries the five fields that Stride's review queue grades: `acceptance_criteria`, `testing_strategy`, `security_considerations`, `pitfalls` and `patterns_to_follow`. So the validator passes each batch without a warning, and the validator suites fail when one gets a warning. The batches are older than the decomposer's `behaviour_test_matrix` rule and have none; the filled examples in `agents/requirements-decomposer.md` show it.
 
 All three pairs' requirements docs comply with the current hard-gate shapes — Assumptions ranked highest-to-lowest risk with the riskiest marked `(R)` and per-entry confidence ratings, Success metrics split into leading and lagging indicators (upgraded in this port ahead of upstream, which still carries the pre-gate shapes).
 
@@ -61,7 +63,8 @@ It is the calibration reference for "what good challenge-gate output looks like,
 To verify the fixtures match current decomposer behavior:
 
 ```bash
-# Validate the committed shape against the schema validator
+# Validate the committed shape against the schema validator. It prints nothing
+# for a good fixture; a line with "warning:" names a field to fill in.
 for f in fixtures/*-stride-batch.json; do
   python3 lib/validate_batch.py "$f" || echo "FAILED: $f"
 done

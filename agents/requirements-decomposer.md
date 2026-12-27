@@ -114,16 +114,23 @@ The root key is **`"goals"` — never `"tasks"`**. Sending `{"tasks": [...]}` is
           "testing_strategy": {
             "unit_tests": ["string"],
             "integration_tests": ["string"],
-            "manual_tests": [],
-            "edge_cases": [],
-            "coverage_target": ""
-          }
+            "manual_tests": ["string"],
+            "edge_cases": ["string"],
+            "coverage_target": "string"
+          },
+          "security_considerations": ["string — one security implication, or \"None — <reason>\""],
+          "behaviour_test_matrix": [
+            {"category": "Happy path", "behaviour": "string", "test_name": "string — a test that testing_strategy names", "type": "unit | integration | manual", "status": "planned", "position": 0},
+            {"category": "Boundary", "behaviour": "string", "status": "not_applicable", "na_reason": "string — one line", "position": 1}
+          ]
         }
       ]
     }
   ]
 }
 ```
+
+The two `behaviour_test_matrix` rows show the two forms a row can take. A real matrix has all seven rows, or the field is left out; see "The behaviour test matrix" below.
 
 ## Field-format reference (the four most common mistakes)
 
@@ -140,11 +147,47 @@ Other format gotchas worth pinning explicitly:
 
 - `acceptance_criteria` and `patterns_to_follow` are **newline-separated strings**, NOT arrays. Multiple criteria are joined with `\n` inside the string.
 - `pitfalls`, `out_of_scope`, `security_considerations`, `technology_requirements` are **arrays of strings**.
+- `behaviour_test_matrix` is an **array of objects**, with all seven categories or not there at all.
 - `testing_strategy` is a flat object whose values are strings or arrays of strings — no nested objects, no other value types. Conventional keys: `unit_tests`, `integration_tests`, `manual_tests`, `edge_cases`, `coverage_target`.
 - `complexity` is one of `"small"`, `"medium"`, `"large"`. Decomposer-generated tasks default to `"small"`. Goals are usually `"medium"` or `"large"`.
 - `type` is one of `"work"`, `"defect"`, `"goal"`. Decomposer-generated tasks are `"work"` (or `"defect"` if the requirements doc explicitly frames it as bug remediation).
 - `priority` is one of `"low"`, `"medium"`, `"high"`, `"critical"`. Default `"medium"`.
 - `needs_review` is a boolean. **Always `false` in agent-generated output** — humans decide which tasks need review by moving them through columns.
+
+## The five graded fields (never leave one out)
+
+Every task of every goal MUST carry all five:
+
+`acceptance_criteria`, `testing_strategy`, `security_considerations`, `pitfalls`, `patterns_to_follow`
+
+Stride's review queue grades each finished task on them. A missing or empty one stays empty there: nobody fills it in later. A thin requirements doc is no excuse for a blank field, and filler is no better than a blank. Say what is true of this task.
+
+- `testing_strategy`: `unit_tests`, `integration_tests`, `manual_tests` and `edge_cases` are arrays of strings, one test or case in each, and `coverage_target` is a string. Name what each test shows, not only its file. Write a manual test as something to find out ("Explore the toggle on every route to discover text that cannot be read in dark mode"). When a kind of test does not fit the task, say why in its one entry.
+- `security_considerations`: one implication in each entry, such as input validation, who may do it, secrets, injection or data that others could see. When the task touches nothing of the kind, give one entry that says so and why: `["None — only CSS classes change, no input or permission is touched"]`.
+- `pitfalls`: what not to do in this task, not general advice.
+- `patterns_to_follow`: the file or convention to copy. Ground its paths as you do for `key_files`; when you found none, name the convention the doc states.
+
+**Length limit.** The `title` of a goal or task and each entry of `security_considerations` have at most 255 characters. Stride refuses the whole batch for a longer one. Split a long consideration into two entries. `pitfalls`, the notes of `key_files`, `testing_strategy` and the newline-separated texts have no such limit.
+
+## The behaviour test matrix
+
+`behaviour_test_matrix` says which test covers each kind of behaviour. **Add it to every task whose `testing_strategy` names a unit or integration test for behaviour that the task adds or changes.** Leave the field out only when the task has no behaviour to test, such as a change to docs, copy or settings only, and say so in one sentence of its `description`: `No behaviour_test_matrix: only docs change.`
+
+**All seven categories or no matrix.** Stride refuses the whole batch for a matrix that lacks one. A category that does not fit is a row that says why, not a missing row. Write the names exactly, one row for each, in this order:
+
+1. `Happy path`
+2. `Boundary`
+3. `Error / exception`
+4. `Null / empty`
+5. `Concurrency`
+6. `Lifecycle / wiring`
+7. `Contract / serialization`
+
+Each row is an object:
+
+- `category`, `behaviour` (what must be true, in one line), `status` and `position` (0 to 6) are always there.
+- A row with a test has `status` `"planned"`, its `type` (`"unit"`, `"integration"`, `"manual"`, or two joined, such as `"unit / manual"`) and a `test_name` that repeats an entry of this task's `testing_strategy` word for word. If the test is not listed there, add it there first.
+- A row that does not fit has `status` `"not_applicable"` and a one-line `na_reason`, and no `test_name`.
 
 ## What you MUST NOT emit
 
@@ -152,7 +195,7 @@ The calling command (`/stridify`) and the Stride API enforce strict allow-lists.
 
 - **`source_spec`** and **`source_spec_sha256`** — the calling command stamps these at the JSON root after you return. If you emit them, the orchestrator overwrites them.
 - **`identifier`** (W-/D-/G-prefixed strings) — auto-generated server-side. Specifying one fails the batch.
-- **`status`**, **`position`**, **`claimed_at`**, **`claim_expires_at`** — workflow-managed fields the server controls.
+- **`status`**, **`position`**, **`claimed_at`**, **`claim_expires_at`** on a goal or a task — workflow-managed fields the server controls. This is about the goal and the task themselves: each row of a `behaviour_test_matrix` keeps its own `status` and `position`, and `verification_steps` and `key_files` keep their `position`.
 - **`completed_at`**, **`completed_by_*`**, **`completion_summary`**, **`actual_complexity`**, **`actual_files_changed`**, **`time_spent_minutes`** — actuals recorded at task completion.
 - **`review_status`**, **`review_notes`**, **`review_report`**, **`reviewed_by_id`**, **`reviewed_at`** — review-workflow fields.
 - **`workflow_steps`**, **`explorer_result`**, **`reviewer_result`** — agent telemetry, recorded at completion.
@@ -197,7 +240,7 @@ Input (excerpt): a requirements doc for "add a dark mode toggle" — single seam
           "complexity": "small",
           "priority": "medium",
           "needs_review": false,
-          "description": "Replace bg-white, text-gray-900, border-gray-200, etc. with bg-base-100, text-base-content, border-base-300 in lib/app_web/components/core_components.ex so dark mode can swap palettes by flipping data-theme alone.",
+          "description": "Replace bg-white, text-gray-900, border-gray-200, etc. with bg-base-100, text-base-content, border-base-300 in lib/app_web/components/core_components.ex so dark mode can swap palettes by flipping data-theme alone. No behaviour_test_matrix: only colour classes change.",
           "acceptance_criteria": "All hardcoded Tailwind colors in core_components.ex replaced with daisyUI semantic tokens\nLight-mode rendering unchanged on the 14 known routes\nGrep for `bg-white`, `text-gray-900`, `border-gray-200` in core_components returns zero hits",
           "patterns_to_follow": "Use daisyUI semantic tokens listed in app.css (bg-base-100, text-base-content, border-base-300, etc.)\nDo not introduce hex colors or arbitrary Tailwind values",
           "pitfalls": ["Do not change component prop names or behavior — color migration only"],
@@ -208,7 +251,15 @@ Input (excerpt): a requirements doc for "add a dark mode toggle" — single seam
           "verification_steps": [
             {"step_type": "command", "step_text": "grep -E 'bg-white|text-gray-900|border-gray-200' lib/app_web/components/core_components.ex", "expected_result": "no matches", "position": 0},
             {"step_type": "manual", "step_text": "Spot-check 3 routes in light mode in the browser", "expected_result": "Visual rendering unchanged from baseline", "position": 1}
-          ]
+          ],
+          "testing_strategy": {
+            "unit_tests": ["The existing core_components tests pass unchanged"],
+            "integration_tests": ["The existing LiveView tests of the 14 known routes pass unchanged"],
+            "manual_tests": ["Explore the 14 routes in light mode to discover a colour that changed with the migration"],
+            "edge_cases": ["A component that gets extra classes from its caller still merges them"],
+            "coverage_target": "No new tests: the same classes render the same colours in light mode"
+          },
+          "security_considerations": ["None — only CSS classes change, no input or permission is touched"]
         }
       ]
     }
@@ -254,6 +305,23 @@ Input (excerpt): a requirements doc for "notifications system" — three orthogo
           ],
           "verification_steps": [
             {"step_type": "command", "step_text": "mix test test/app/notifications/queue_test.exs", "expected_result": "All tests pass", "position": 0}
+          ],
+          "testing_strategy": {
+            "unit_tests": ["Two events with the same recipient and class leave one stored job", "An event without a recipient_id or event_class is refused", "An event with an empty payload is stored", "An event of an unknown class is refused", "The stored job's arguments hold only the three documented keys"],
+            "integration_tests": ["The supervised :notifications queue runs a stored event to its end", "Two processes that store the same event at once leave one job"],
+            "manual_tests": ["Explore the queue from iex to discover events that are lost or stored twice"],
+            "edge_cases": ["The same recipient with two classes keeps both jobs", "The same event again after its job has finished"],
+            "coverage_target": "Every branch of the dedupe and of the validation"
+          },
+          "security_considerations": ["The payload comes from what users write (comment mentions): check its shape before it is stored, and never put it into a query as text", "The dedupe key must hold recipient_id, so that one user's events cannot suppress another's"],
+          "behaviour_test_matrix": [
+            {"category": "Happy path", "behaviour": "An event becomes one stored job", "test_name": "Two events with the same recipient and class leave one stored job", "type": "unit", "status": "planned", "position": 0},
+            {"category": "Boundary", "behaviour": "An event of a class that is not in the list is refused", "test_name": "An event of an unknown class is refused", "type": "unit", "status": "planned", "position": 1},
+            {"category": "Error / exception", "behaviour": "An event that lacks a required field is refused", "test_name": "An event without a recipient_id or event_class is refused", "type": "unit", "status": "planned", "position": 2},
+            {"category": "Null / empty", "behaviour": "An empty payload is allowed", "test_name": "An event with an empty payload is stored", "type": "unit", "status": "planned", "position": 3},
+            {"category": "Concurrency", "behaviour": "Events that arrive at the same time leave one job", "test_name": "Two processes that store the same event at once leave one job", "type": "integration", "status": "planned", "position": 4},
+            {"category": "Lifecycle / wiring", "behaviour": "The queue is supervised and runs its worker", "test_name": "The supervised :notifications queue runs a stored event to its end", "type": "integration", "status": "planned", "position": 5},
+            {"category": "Contract / serialization", "behaviour": "The job's arguments keep the documented shape", "test_name": "The stored job's arguments hold only the three documented keys", "type": "unit", "status": "planned", "position": 6}
           ]
         }
       ]
@@ -303,6 +371,23 @@ The decomposer would split at the layer seam and emit two goals in claim order. 
           ],
           "verification_steps": [
             {"step_type": "command", "step_text": "mix test test/app/notifications/notification_test.exs", "expected_result": "All tests pass", "position": 0}
+          ],
+          "testing_strategy": {
+            "unit_tests": ["A changeset with every required field is valid", "A changeset without recipient_id or event_class has an error on that field", "A new notification has a read_at of nil", "An event_class of 255 characters is valid and one of 256 is not", "A payload map is cast with the same keys and values"],
+            "integration_tests": ["Does not fit: the table comes with the migration, which is the next task"],
+            "manual_tests": ["Does not fit: the schema has no screen or command yet, and the tests above cover it"],
+            "edge_cases": ["A payload with keys that no template knows", "An empty payload map"],
+            "coverage_target": "Every branch of the changeset"
+          },
+          "security_considerations": ["The payload is a free-form map: check the keys that are expected, and treat its contents as untrusted when they are read", "recipient_id needs a foreign key, so that no notification belongs to a user who does not exist"],
+          "behaviour_test_matrix": [
+            {"category": "Happy path", "behaviour": "A complete notification is valid", "test_name": "A changeset with every required field is valid", "type": "unit", "status": "planned", "position": 0},
+            {"category": "Boundary", "behaviour": "The class has the column's length limit", "test_name": "An event_class of 255 characters is valid and one of 256 is not", "type": "unit", "status": "planned", "position": 1},
+            {"category": "Error / exception", "behaviour": "A missing required field gives an error on that field", "test_name": "A changeset without recipient_id or event_class has an error on that field", "type": "unit", "status": "planned", "position": 2},
+            {"category": "Null / empty", "behaviour": "A new notification is unread", "test_name": "A new notification has a read_at of nil", "type": "unit", "status": "planned", "position": 3},
+            {"category": "Concurrency", "behaviour": "Two writes at once", "status": "not_applicable", "na_reason": "This task only adds rows; marking as read is a later task", "position": 4},
+            {"category": "Lifecycle / wiring", "behaviour": "The schema reads and writes its table", "status": "not_applicable", "na_reason": "The migration that makes the table is the next task, and its tests cover this", "position": 5},
+            {"category": "Contract / serialization", "behaviour": "The payload keeps its shape", "test_name": "A payload map is cast with the same keys and values", "type": "unit", "status": "planned", "position": 6}
           ]
         }
       ]
@@ -337,6 +422,23 @@ The decomposer would split at the layer seam and emit two goals in claim order. 
           ],
           "verification_steps": [
             {"step_type": "command", "step_text": "mix test test/app_web/live/notifications/notifications_live_test.exs", "expected_result": "All tests pass", "position": 0}
+          ],
+          "testing_strategy": {
+            "unit_tests": ["The mount assigns only the current user's notifications", "A mark_read event calls the context and updates the list", "A user with no notifications sees the empty state"],
+            "integration_tests": ["A signed-in user marks a notification as read and it renders as read", "GET /notifications renders the list for a signed-in user", "A mark_read for another user's notification changes nothing"],
+            "manual_tests": ["Explore /notifications in two tabs to discover a list that shows an old state"],
+            "edge_cases": ["A payload that holds HTML renders as text", "The same notification marked as read twice"],
+            "coverage_target": "The mount and every event handler"
+          },
+          "security_considerations": ["The route belongs in the live_session that requires a signed-in user", "mark_read must look the notification up among the current user's own, so that nobody can read or change another's", "Render the payload as escaped text, never with raw/1"],
+          "behaviour_test_matrix": [
+            {"category": "Happy path", "behaviour": "The user sees and marks their own notifications", "test_name": "A signed-in user marks a notification as read and it renders as read", "type": "integration", "status": "planned", "position": 0},
+            {"category": "Boundary", "behaviour": "Only the user's own notifications are listed", "test_name": "The mount assigns only the current user's notifications", "type": "unit", "status": "planned", "position": 1},
+            {"category": "Error / exception", "behaviour": "Another user's notification cannot be marked", "test_name": "A mark_read for another user's notification changes nothing", "type": "integration", "status": "planned", "position": 2},
+            {"category": "Null / empty", "behaviour": "An empty list has its own state", "test_name": "A user with no notifications sees the empty state", "type": "unit", "status": "planned", "position": 3},
+            {"category": "Concurrency", "behaviour": "Two tabs mark the same notification", "status": "not_applicable", "na_reason": "Marking twice gives the same result; live updates between tabs are a later task", "position": 4},
+            {"category": "Lifecycle / wiring", "behaviour": "The route reaches the LiveView", "test_name": "GET /notifications renders the list for a signed-in user", "type": "integration", "status": "planned", "position": 5},
+            {"category": "Contract / serialization", "behaviour": "The event reaches the context with the notification's id", "test_name": "A mark_read event calls the context and updates the list", "type": "unit", "status": "planned", "position": 6}
           ]
         }
       ]
@@ -359,6 +461,7 @@ Key features of this decomposition to copy in your own outputs:
 - **Output a single fenced `json` document. No prose outside the fence.** This is the only output contract the calling command parses.
 - **Never invent file paths or commands.** Every path is either grounded in a file you read or justified by the requirements doc and marked `proposed` in its `key_files` note; every command is one the doc or the files you read justify.
 - **Never put a credential in the output.** No token, key, password or connection string in any field — even if the requirements doc or a file you read contains one — and never read secret-bearing files to ground a task.
+- **Never leave one of the five graded fields empty**, and never emit a `behaviour_test_matrix` with fewer than its seven categories.
 - **Never set `needs_review: true`.** Humans decide review needs at column-move time.
 - **Never emit `source_spec`, `source_spec_sha256`, `identifier`, or any other server- or orchestrator-controlled field.**
 - **Never ask the user a question.** You receive the requirements doc as input and produce JSON as output — there is no Q&A loop.

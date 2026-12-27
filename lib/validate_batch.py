@@ -4,24 +4,18 @@
 Usage:
     python3 lib/validate_batch.py <path-to-stride-batch.json>
 
-Exits 0 with no output on success.
-Exits 1 on the first violation, printing a single line of the form:
+Exits 0 on success. It can still print warnings to stdout, one line each:
+
+    stride-ideation: warning: <message naming the JSON path>
+
+Exits 1 on the first violation and prints no warning then, only a single line
+to stderr:
 
     stride-ideation: <error message naming the failing JSON path>
 
-The named error variants:
+The named error variants, in the order they are looked for:
 
   (a) parse_error           - input is not valid JSON
-  (b) wrong_root_key        - root has 'tasks' (instead of, or alongside,
-                              'goals') or any key other than 'goals'
-  (c) empty_goals           - 'goals' is missing, not an array, or empty
-  (d) goal_missing_field    - a goal entry lacks title, type, or tasks, or a
-                              task is not an object with a non-empty string
-                              title and a type of 'work' or 'defect'
-  (e) bad_dependency_index  - a task's dependencies[] index references an
-                              array slot that does not exist OR points to a
-                              task at or after the referencing task's own
-                              position (forward reference)
   (f) secret_in_batch       - a string holds the value of a key, token or
                               password from one of the project's .env files,
                               word for word. Values under 12 characters or
@@ -31,6 +25,28 @@ The named error variants:
                               the batch is committed and sent to Stride. The
                               message names the key and the file, not the
                               value. The Stride token is ship.sh's own check.
+  (b) wrong_root_key        - root has 'tasks' (instead of, or alongside,
+                              'goals') or any key other than 'goals' and
+                              the local audit fields
+  (c) empty_goals           - 'goals' is missing, not an array, or empty
+  (d) goal_missing_field    - a goal entry lacks title, type, or tasks, or a
+                              task is not an object with a non-empty string
+                              title and a type of 'work' or 'defect'
+  (e) bad_dependency_index  - a task's dependencies[] index references an
+                              array slot that does not exist OR points to a
+                              task at or after the referencing task's own
+                              position (forward reference)
+  (g) length_limit          - the title of a goal or task, or an entry of its
+                              security_considerations, has more than 255
+                              characters. The server refuses the whole batch
+                              for one, and has no such limit on pitfalls or
+                              on the notes of key_files.
+
+The warnings, which never change the exit code:
+
+  - a string or key is shaped like a Stride token or a Bearer value. The
+    message names its place and never the text.
+  - a task has nothing in one of the five fields that the review queue grades.
 
 The validator does NOT enforce per-task Stride-API field shapes
 (pitfalls-as-array-of-strings, verification_steps-as-objects, etc.). Those
@@ -53,10 +69,92 @@ SECRET_NAME = re.compile(r"(?:key|token|secret|pass|passwd|password|passphrase|p
 URL_WITH_PASSWORD = re.compile(r"\w+://[^/\s@]*:([^/\s@]+)@")
 SHORTEST = 12
 
+# A Stride token, or the value of a Bearer header. The digit or capital keeps
+# "Bearer authentication" and names such as stride_api_token_name out.
+SECRET_SHAPE = re.compile(
+    r"stride_[a-z]{2,10}_(?=[\w+/=.-]{0,200}[A-Z0-9])[\w+/=.-]{8,}"
+    r"|\b[Bb][Ee][Aa][Rr][Ee][Rr]\s+(?=[\w+/=.~-]{0,200}[0-9])[\w+/=.~-]{8,}",
+    re.ASCII,
+)
+
+# A text of the batch that a message may repeat: a few words without a digit,
+# or something too short for a key. Keys of every other kind stay out of it.
+PLAIN = re.compile(r"\D{1,40}|.{0,11}")
+
+ROOT_KEYS = ("goals", "source_spec", "source_spec_sha256", "decomposition_notes")
+
+# The columns are varchar(255), which counts characters as len() does.
+MAX_LENGTH = 255
+
+GRADED_FIELDS = (
+    "acceptance_criteria",
+    "testing_strategy",
+    "security_considerations",
+    "pitfalls",
+    "patterns_to_follow",
+)
+
 
 def fail(message: str) -> "None":
     sys.stderr.write(f"stride-ideation: {message}\n")
     sys.exit(1)
+
+
+def warn(message: str) -> "None":
+    print(f"stride-ideation: warning: {message}")
+
+
+def may_be_secret(text: str) -> bool:
+    return bool(SECRET_SHAPE.search(text)) or not PLAIN.fullmatch(text)
+
+
+def shown(value: Any) -> str:
+    """A value of the batch for a message, unless it may be a secret."""
+    # Its strings, not str(value): in a list, str() writes a tab as two characters.
+    if any(map(may_be_secret, strings_in(value))):
+        return "<hidden: may be a key or token>"
+    return repr(value)
+
+
+def secret_places(value: Any, place: str = "") -> "Iterator[str]":
+    """The JSON path of each key and string that is shaped like a secret."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            hidden = SECRET_SHAPE.search(key)
+            # ascii(), so that a key can neither break the line nor be unprintable.
+            name = "<hidden key>" if may_be_secret(key) else ascii(key)[1:-1]
+            inner = f"{place}.{name}" if place else name
+            if hidden:
+                yield inner
+            yield from secret_places(item, inner)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from secret_places(item, f"{place}[{index}]")
+    elif isinstance(value, str) and SECRET_SHAPE.search(value):
+        yield place
+
+
+def check_lengths(where: str, item: "dict[str, Any]") -> "None":
+    """(g) length_limit, for one goal or task."""
+    entries = item.get("security_considerations")
+    limited = [("title", item["title"])]
+    if isinstance(entries, list):
+        limited += [(f"security_considerations[{i}]", entry) for i, entry in enumerate(entries)]
+    for name, value in limited:
+        if isinstance(value, str) and len(value) > MAX_LENGTH:
+            fail(
+                f"{where}.{name} is {len(value)} characters long — Stride "
+                f"takes at most {MAX_LENGTH} there and refuses the whole batch"
+            )
+
+
+def is_empty(value: Any) -> bool:
+    """True of nothing, of spaces, and of a list or object that holds no more."""
+    if isinstance(value, dict):
+        return all(map(is_empty, value.values()))
+    if isinstance(value, list):
+        return all(map(is_empty, value))
+    return value is None or (isinstance(value, str) and not value.strip())
 
 
 def env_files() -> "Iterator[str]":
@@ -134,7 +232,19 @@ def validate(path: str) -> "None":
             f"top-level JSON value must be an object, got {type(doc).__name__}"
         )
 
+    # (f) secret_in_batch, before any check whose message repeats a text of
+    # the batch
+    text = "\n".join(strings_in(doc))
+    for env_file in env_files():
+        for name, secret in secrets_in(env_file):
+            if secret in text:
+                fail(
+                    f"the batch holds the value of {name} from {env_file} — "
+                    f"remove it from the batch before you retry"
+                )
+
     # (b) wrong_root_key
+    unexpected = ", ".join(shown(key) for key in sorted(doc) if key not in ROOT_KEYS)
     if "goals" not in doc:
         if "tasks" in doc:
             fail(
@@ -143,15 +253,10 @@ def validate(path: str) -> "None":
                 "Rename 'tasks' to 'goals' at the JSON root and retry."
             )
         # Surface whatever non-'goals' key the agent picked instead.
-        unexpected = [k for k in doc.keys() if k not in (
-            "source_spec",
-            "source_spec_sha256",
-            "decomposition_notes",
-        )]
         if unexpected:
             fail(
                 f"root object is missing the required 'goals' array "
-                f"(saw unexpected key(s): {sorted(unexpected)})"
+                f"(saw unexpected key(s): {unexpected})"
             )
         fail("root object is missing the required 'goals' array")
 
@@ -161,6 +266,13 @@ def validate(path: str) -> "None":
             "POST /api/tasks/batch reads only 'goals', so those tasks would be "
             "silently dropped. Move them into a goal's 'tasks' array or remove "
             "the root 'tasks' key."
+        )
+
+    if unexpected:
+        fail(
+            f"root has unexpected key(s) alongside 'goals': {unexpected} — a "
+            f"batch root holds only 'goals' and the local audit fields "
+            f"{', '.join(ROOT_KEYS[1:])}"
         )
 
     # (c) empty_goals
@@ -192,7 +304,7 @@ def validate(path: str) -> "None":
         if goal["type"] != "goal":
             fail(
                 f"goals[{goal_idx}].type must be 'goal', "
-                f"got {goal['type']!r}"
+                f"got {shown(goal['type'])}"
             )
         if not isinstance(goal["tasks"], list):
             fail(
@@ -221,7 +333,7 @@ def validate(path: str) -> "None":
                     f"'defect'; goals nest only one level deep"
                 )
             if task["type"] not in ("work", "defect"):
-                fail(f"{where}.type must be 'work' or 'defect', got {task['type']!r}")
+                fail(f"{where}.type must be 'work' or 'defect', got {shown(task['type'])}")
 
             # (e) bad_dependency_index
             deps = task.get("dependencies", [])
@@ -240,7 +352,7 @@ def validate(path: str) -> "None":
                         f"goals[{goal_idx}].tasks[{task_idx}]"
                         f".dependencies[{dep_pos}] must be a non-negative "
                         f"integer index or a string identifier, "
-                        f"got {dep!r}"
+                        f"got {shown(dep)}"
                     )
                 if dep < 0:
                     fail(
@@ -266,17 +378,26 @@ def validate(path: str) -> "None":
                         f"to an earlier sibling"
                     )
 
-    # (f) secret_in_batch
-    text = "\n".join(strings_in(doc))
-    for env_file in env_files():
-        for name, secret in secrets_in(env_file):
-            if secret in text:
-                fail(
-                    f"the batch holds the value of {name} from {env_file} — "
-                    f"remove it from the batch before you retry"
-                )
+    # (g) length_limit
+    for goal_idx, goal in enumerate(goals):
+        check_lengths(f"goals[{goal_idx}]", goal)
+        for task_idx, task in enumerate(goal["tasks"]):
+            check_lengths(f"goals[{goal_idx}].tasks[{task_idx}]", task)
 
-    # All checks passed.
+    # All checks passed. Only warnings from here on.
+    for place in secret_places(doc):
+        warn(
+            f"{place} is shaped like a key or token - take it out if it is "
+            f"one: the batch is committed, and everyone on the board can read it"
+        )
+    for goal_idx, goal in enumerate(goals):
+        for task_idx, task in enumerate(goal["tasks"]):
+            for field in GRADED_FIELDS:
+                if is_empty(task.get(field)):
+                    warn(
+                        f"goals[{goal_idx}].tasks[{task_idx}].{field} is missing "
+                        f"or empty - Stride grades it when the task is reviewed"
+                    )
 
 
 def main(argv: "list[str]") -> "None":

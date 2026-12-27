@@ -2,8 +2,9 @@
 # Unit tests for lib/validate_batch.py.
 #
 # Each test feeds a fixture JSON document to the validator and asserts the
-# expected outcome (zero exit + no output for valid docs; non-zero exit with
-# a matching error substring for invalid docs).
+# expected outcome (zero exit + nothing on stderr for valid docs; non-zero exit
+# with a matching error substring for invalid docs). batch_case also checks
+# stdout, where the warnings go; assert_ok does not look at it.
 #
 # Run:
 #   ./lib/test-validate-batch.sh
@@ -70,6 +71,61 @@ assert_fails_with() {
     printf 'FAIL  %s\n      expected substring: %s\n      actual stderr:      %s\n' \
       "$label" "$needle" "$stderr"
   fi
+}
+
+# A batch with every graded field, changed by one line of Python: b is the batch,
+# g its goal and t its task. The .ps1 suite writes the same file.
+cat > "$TMP/make.py" <<'EOF'
+import json, sys
+
+b = {
+    "source_spec": "a.md",
+    "source_spec_sha256": "0" * 64,
+    "decomposition_notes": "One goal.",
+    "goals": [{"title": "G", "type": "goal", "tasks": [{
+        "title": "T",
+        "type": "work",
+        "acceptance_criteria": "It works",
+        "testing_strategy": {"unit_tests": ["It works"]},
+        "security_considerations": ["None: no input is touched"],
+        "pitfalls": ["Do not guess"],
+        "patterns_to_follow": "lib/a.py",
+    }]}],
+}
+g = b["goals"][0]
+t = g["tasks"][0]
+exec(sys.argv[2])
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(b, f)
+EOF
+
+# batch_case <ok|warns|fails> <name> <change> [<expected line>...]
+#   ok     exit 0, and no output at all
+#   warns  exit 0, nothing on stderr, and exactly these warnings on stdout
+#   fails  exit 1, nothing on stdout, and one line on stderr that holds the text
+# Every made-up token holds Zq9, which no output may hold.
+batch_case() {
+  local kind="$1" label="$2" change="$3" want="" out err rc why="" line
+  shift 3
+  if [ "$kind" = warns ]; then
+    for line in "$@"; do want="${want:+$want
+}stride-ideation: warning: $line"; done
+  fi
+  python3 "$TMP/make.py" "$TMP/case.json" "$change" || why="the batch could not be made"
+  out="$(python3 "$VALIDATOR" "$TMP/case.json" 2> "$TMP/case.err")" && rc=0 || rc=$?
+  err="$(cat "$TMP/case.err")"
+  [ "$out" = "$want" ] || why="$why stdout is not as expected;"
+  if [ "$kind" = fails ]; then
+    [ "$rc" = 1 ] || why="$why exit $rc, not 1;"
+    [ "$(wc -l < "$TMP/case.err" | tr -d ' ')" = 1 ] || why="$why stderr is not one line;"
+    case "$err" in *"$1"*) ;; *) why="$why stderr does not hold: $1;" ;; esac
+  else
+    [ "$rc" = 0 ] || why="$why exit $rc, not 0;"
+    [ -z "$err" ] || why="$why stderr is not empty;"
+  fi
+  case "$out$err" in *Zq9*) why="$why it shows the token;" ;; esac
+  if [ -z "$why" ]; then PASS=$((PASS + 1)); printf 'PASS  %s\n' "$label"
+  else FAIL=$((FAIL + 1)); printf 'FAIL  %s\n      %s\n      stdout: %s\n      stderr: %s\n' "$label" "$why" "$out" "$err"; fi
 }
 
 # --- (a) parse_error -------------------------------------------------------
@@ -331,7 +387,7 @@ printf 'APP_SECRET=made-up-secret-0005\n' > "$SECRETS/node_modules/pkg/.env"
 # secret_case <name> <text in the batch> <part of the message, or nothing for a pass>
 secret_case() {
   local err rc ok=0
-  printf '{"decomposition_notes": "see %s", "goals": [{"title": "G", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}\n' "$2" > "$TMP/secret.json"
+  printf '{"decomposition_notes": "see %s", "goals": [{"title": "G", "type": "goal", "tasks": [{"title": "T", "type": "work", "acceptance_criteria": "a", "testing_strategy": {"unit_tests": ["a"]}, "security_considerations": ["None"], "pitfalls": ["a"], "patterns_to_follow": "a"}]}]}\n' "$2" > "$TMP/secret.json"
   err="$(cd "$SECRETS/apps/web" && python3 "$VALIDATOR" "$TMP/secret.json" 2>&1)" && rc=0 || rc=$?
   if [ -z "$3" ]; then
     [ "$rc" = 0 ] && [ -z "$err" ] && ok=1
@@ -361,6 +417,20 @@ secret_case "(f) a value too short to be told from a word passes" "short" ""
 secret_case "(f) an address without a password passes" "https://auth.example.invalid" ""
 secret_case "(f) a value from .env.example passes" "made-up-secret-0004" ""
 secret_case "(f) a value from an installed package passes" "made-up-secret-0005" ""
+# leak_case <name> <batch> - the secret stands where another check's message would repeat it
+leak_case() {
+  local err rc
+  printf '%s\n' "$2" > "$TMP/secret.json"
+  err="$(cd "$SECRETS" && python3 "$VALIDATOR" "$TMP/secret.json" 2>&1)" && rc=0 || rc=$?
+  if [ "$rc" = 1 ] && [[ "$err" == *"the value of API_KEY from .env"* ]] && [[ "$err" != *made-up-key-0001* ]]; then
+    PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"
+  else FAIL=$((FAIL + 1)); printf 'FAIL  %s\n        exit %s: %s\n' "$1" "$rc" "$err"; fi
+}
+leak_case '(f) a secret as a stray root key is not printed' '{"made-up-key-0001": 1, "goals": []}'
+leak_case '(f) a secret as the only root key is not printed' '{"made-up-key-0001": []}'
+leak_case '(f) a secret as a goal'\''s type is not printed' '{"goals": [{"title": "G", "type": "made-up-key-0001", "tasks": []}]}'
+leak_case '(f) a secret as a task'\''s type is not printed' '{"goals": [{"title": "G", "type": "goal", "tasks": [{"title": "T", "type": "made-up-key-0001"}]}]}'
+leak_case '(f) a secret in a dependency is not printed' '{"goals": [{"title": "G", "type": "goal", "tasks": [{"title": "T", "type": "work", "dependencies": [["made-up-key-0001"]]}]}]}'
 if [ "$(id -u)" -ne 0 ]; then
   chmod 000 "$SECRETS/.env"
   secret_case "(f) an .env file that cannot be read fails the check" "nothing" "no secret from ../../.env"
@@ -375,9 +445,108 @@ else
   FAIL=$(( FAIL + 1 )); printf 'FAIL  %s\n%s\n' "$label" "$smoke"
 fi
 
+# --- length limits, root keys and warnings ---------------------------------
+
+batch_case ok 'a batch with all five graded fields passes without a word' 'pass'
+batch_case ok '(g) a goal'\''s title of 254 characters passes' 'g['\''title'\''] = '\''x'\'' * 254'
+batch_case ok '(g) a goal'\''s title of 255 characters passes' 'g['\''title'\''] = '\''x'\'' * 255'
+batch_case fails '(g) a goal'\''s title of 256 characters is refused' 'g['\''title'\''] = '\''x'\'' * 256' 'goals[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch'
+batch_case ok '(g) a task'\''s title of 254 characters passes' 't['\''title'\''] = '\''x'\'' * 254'
+batch_case ok '(g) a task'\''s title of 255 characters passes' 't['\''title'\''] = '\''x'\'' * 255'
+batch_case fails '(g) a task'\''s title of 256 characters is refused' 't['\''title'\''] = '\''x'\'' * 256' 'goals[0].tasks[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch'
+batch_case ok '(g) a security_considerations entry of 254 characters passes' 't['\''security_considerations'\''] = ['\''a'\'', '\''x'\'' * 254]'
+batch_case ok '(g) a security_considerations entry of 255 characters passes' 't['\''security_considerations'\''] = ['\''a'\'', '\''x'\'' * 255]'
+batch_case fails '(g) a security_considerations entry of 256 characters is refused' 't['\''security_considerations'\''] = ['\''a'\'', '\''x'\'' * 256]' 'goals[0].tasks[0].security_considerations[1] is 256 characters long — Stride takes at most 255 there and refuses the whole batch'
+batch_case fails '(g) a goal'\''s own security_considerations entry of 256 characters is refused' 'g['\''security_considerations'\''] = ['\''x'\'' * 256]' 'goals[0].security_considerations[0] is 256 characters long — Stride takes at most 255 there and refuses the whole batch'
+batch_case ok '(g) 255 accented characters pass' 't['\''title'\''] = chr(233) * 255'
+batch_case ok '(g) 255 emoji pass' 't['\''title'\''] = chr(0x1F600) * 255'
+batch_case fails '(g) 256 emoji are refused' 't['\''title'\''] = chr(0x1F600) * 256' 'goals[0].tasks[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch'
+batch_case ok '(g) security_considerations given as one long text is not measured letter by letter' 't['\''security_considerations'\''] = '\''x '\'' * 300'
+batch_case ok '(g) pitfalls and key_files notes have no limit' 't['\''pitfalls'\''] = ['\''x'\'' * 900]; t['\''key_files'\''] = [{'\''file_path'\'': '\''a'\'', '\''note'\'': '\''x'\'' * 900, '\''position'\'': 0}]'
+batch_case ok '(b) the audit keys alone beside goals pass' 'b['\''decomposition_notes'\''] = '\'''\'''
+batch_case fails '(b) an unexpected key beside goals is refused and named' 'b['\''zebra'\''] = 1; b['\''agent_name'\''] = '\''x'\''' 'root has unexpected key(s) alongside '\''goals'\'': '\''agent_name'\'', '\''zebra'\'' —'
+batch_case fails '(b) an unexpected key shaped like a token is refused and not shown' 'b['\''stride_dev_Zq9madeup01'\''] = 1' 'alongside '\''goals'\'': <hidden: may be a key or token> —'
+batch_case fails '(b) the same key in place of goals is not shown' 'del b['\''goals'\'']; b['\''stride_dev_Zq9madeup01'\''] = 1' 'saw unexpected key(s): <hidden: may be a key or token>)'
+batch_case fails '(d) a task type shaped like a token is not shown' 't['\''type'\''] = '\''stride_dev_Zq9madeup01'\''' 'must be '\''work'\'' or '\''defect'\'', got <hidden: may be a key or token>'
+batch_case fails '(d) a goal type shaped like a token is not shown' 'g['\''type'\''] = '\''stride_dev_Zq9madeup01'\''' 'got <hidden: may be a key or token>'
+batch_case fails '(e) a dependency that holds a token is not shown' 't['\''dependencies'\''] = [{'\''a'\'': '\''Bearer Zq9madeup-01'\''}]' 'got <hidden: may be a key or token>'
+batch_case fails '(d) a task type that is a list holding a Bearer value after a tab is not shown' 't['\''type'\''] = ['\''Bearer\tZq9madeup-01'\'']' 'must be '\''work'\'' or '\''defect'\'', got <hidden: may be a key or token>'
+batch_case fails '(d) a goal type that is an object holding a Bearer value after a line break is not shown' 'g['\''type'\''] = {'\''a'\'': '\''Bearer\nZq9madeup-01'\''}' 'got <hidden: may be a key or token>'
+batch_case fails '(e) a dependency that is a list holding a Bearer value after a tab is not shown' 't['\''dependencies'\''] = [['\''Bearer\tZq9madeup-01'\'']]' 'got <hidden: may be a key or token>'
+batch_case fails '(e) a dependency with a key that is a Bearer value after a line break is not shown' 't['\''dependencies'\''] = [{'\''Bearer\nZq9madeup-01'\'': 1}]' 'got <hidden: may be a key or token>'
+batch_case fails '(b) an unexpected key like another service'\''s key is not shown' 'b['\''sk-Zq9-made-up-01'\''] = 1' 'alongside '\''goals'\'': <hidden: may be a key or token> —'
+batch_case fails '(d) a goal type like another service'\''s key is not shown' 'g['\''type'\''] = '\''sk-Zq9-made-up-01'\''' 'got <hidden: may be a key or token>'
+batch_case fails '(d) a task type like another service'\''s key is not shown' 't['\''type'\''] = '\''sk-Zq9-made-up-01'\''' 'got <hidden: may be a key or token>'
+batch_case fails '(e) a dependency that holds another service'\''s key is not shown' 't['\''dependencies'\''] = [{'\''sk-Zq9-made-up-01'\'': 1}]' 'got <hidden: may be a key or token>'
+batch_case fails '(d) a task type of 11 characters with a digit is shown' 't['\''type'\''] = '\''user-story1'\''' 'got '\''user-story1'\'''
+batch_case fails '(d) a task type of 12 characters with a digit is not shown' 't['\''type'\''] = '\''user-story12'\''' 'got <hidden: may be a key or token>'
+batch_case fails '(d) a task type of 40 letters is shown' 't['\''type'\''] = '\''x'\'' * 40' 'got '\''xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'\'''
+batch_case fails '(d) a task type of 41 letters is not shown' 't['\''type'\''] = '\''x'\'' * 41' 'got <hidden: may be a key or token>'
+batch_case fails '(e) a dependency that is a fraction is shown' 't['\''dependencies'\''] = [1.5]' 'got 1.5'
+batch_case warns 'a key like another service'\''s key is hidden in the warning' 't['\''sk-Zq9-made-up-01'\''] = '\''stride_dev_Zq9madeup01'\''' 'goals[0].tasks[0].<hidden key> is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it'
+batch_case warns 'acceptance_criteria missing gives one warning' 'del t['\''acceptance_criteria'\'']' 'goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'acceptance_criteria as an empty list gives one warning' 't['\''acceptance_criteria'\''] = []' 'goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'acceptance_criteria as an empty object gives one warning' 't['\''acceptance_criteria'\''] = {}' 'goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'acceptance_criteria of only spaces gives one warning' 't['\''acceptance_criteria'\''] = '\'' '\'' + chr(10) + chr(9)' 'goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'testing_strategy missing gives one warning' 'del t['\''testing_strategy'\'']' 'goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'testing_strategy as an empty list gives one warning' 't['\''testing_strategy'\''] = []' 'goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'testing_strategy as an empty object gives one warning' 't['\''testing_strategy'\''] = {}' 'goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'testing_strategy of only spaces gives one warning' 't['\''testing_strategy'\''] = '\'' '\'' + chr(10) + chr(9)' 'goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'security_considerations missing gives one warning' 'del t['\''security_considerations'\'']' 'goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'security_considerations as an empty list gives one warning' 't['\''security_considerations'\''] = []' 'goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'security_considerations as an empty object gives one warning' 't['\''security_considerations'\''] = {}' 'goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'security_considerations of only spaces gives one warning' 't['\''security_considerations'\''] = '\'' '\'' + chr(10) + chr(9)' 'goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'pitfalls missing gives one warning' 'del t['\''pitfalls'\'']' 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'pitfalls as an empty list gives one warning' 't['\''pitfalls'\''] = []' 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'pitfalls as an empty object gives one warning' 't['\''pitfalls'\''] = {}' 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'pitfalls of only spaces gives one warning' 't['\''pitfalls'\''] = '\'' '\'' + chr(10) + chr(9)' 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'patterns_to_follow missing gives one warning' 'del t['\''patterns_to_follow'\'']' 'goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'patterns_to_follow as an empty list gives one warning' 't['\''patterns_to_follow'\''] = []' 'goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'patterns_to_follow as an empty object gives one warning' 't['\''patterns_to_follow'\''] = {}' 'goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'patterns_to_follow of only spaces gives one warning' 't['\''patterns_to_follow'\''] = '\'' '\'' + chr(10) + chr(9)' 'goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'a graded field of null gives one warning' 't['\''pitfalls'\''] = None' 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'a list of empty texts counts as empty' 't['\''pitfalls'\''] = ['\'''\'', '\'' '\'']' 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'a testing_strategy whose lists are all empty counts as empty' 't['\''testing_strategy'\''] = {'\''unit_tests'\'': [], '\''coverage_target'\'': '\'''\''}' 'goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed'
+batch_case ok 'a testing_strategy with one filled list is not empty' 't['\''testing_strategy'\''] = {'\''unit_tests'\'': [], '\''manual_tests'\'': ['\''Look'\'']}'
+batch_case warns 'a task with only its title and type gives five warnings' 'g['\''tasks'\''] = [{'\''title'\'': '\''T'\'', '\''type'\'': '\''work'\''}]' 'goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed' 'goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed' 'goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed' 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed' 'goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed'
+batch_case warns 'the warning names the right goal and task' 'b['\''goals'\''].append({'\''title'\'': '\''H'\'', '\''type'\'': '\''goal'\'', '\''tasks'\'': [dict(t), dict(t, pitfalls=[])]})' 'goals[1].tasks[1].pitfalls is missing or empty - Stride grades it when the task is reviewed'
+batch_case fails 'a batch that is refused gives no warning' 't['\''pitfalls'\''] = []; t['\''title'\''] = '\''x'\'' * 256' 'goals[0].tasks[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch'
+batch_case warns 'a text shaped like a Stride token gives a warning that names its place and not its value' 't['\''description'\''] = '\''use stride_dev_Zq9madeup01 here'\''' 'goals[0].tasks[0].description is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it'
+batch_case warns 'a text shaped like a Bearer value gives a warning that names its place and not its value' 't['\''testing_strategy'\'']['\''unit_tests'\''].append('\''send bearer Zq9madeup-01'\'')' 'goals[0].tasks[0].testing_strategy.unit_tests[1] is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it'
+batch_case warns 'a token in decomposition_notes gives a warning' 'b['\''decomposition_notes'\''] = '\''stride_dev_Zq9madeup01'\''' 'decomposition_notes is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it'
+batch_case warns 'a key that is itself shaped like a token is hidden in the warning' 't['\''technical_details'\''] = {'\''stride_dev_Zq9madeup01'\'': {'\''a'\'': '\''Bearer Zq9madeup-01'\''}}' 'goals[0].tasks[0].technical_details.<hidden key> is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it' 'goals[0].tasks[0].technical_details.<hidden key>.a is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it'
+batch_case warns 'a line break in a key cannot make a second line' 't['\''a'\'' + chr(10) + '\''b'\''] = '\''stride_dev_Zq9madeup01'\''' 'goals[0].tasks[0].a\nb is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it'
+batch_case ok 'words that only look like the start of a token pass' 't['\''description'\''] = '\''Bearer authentication reads stride_dev_token_name from the bearer header'\'''
+
+# --- the shipped batches and the command's table ----------------------------
+
 for f in "$SCRIPT_DIR"/../fixtures/*-stride-batch.json; do
-  assert_ok "fixture still validates: $(basename "$f")" "$f"
+  label="fixture still validates, without a warning: $(basename "$f")"
+  if out="$(python3 "$VALIDATOR" "$f" 2>&1)" && [ -z "$out" ]; then
+    PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$label"
+  else
+    FAIL=$(( FAIL + 1 )); printf 'FAIL  %s\n      %s\n' "$label" "$out"
+  fi
 done
+
+# An installed copy of lib/ has no commands/ of its own beside it.
+COMMAND="$SCRIPT_DIR/../commands/stridify.md"
+if [ -f "$COMMAND" ]; then
+  label="the table in commands/stridify.md lists the validator's checks, in its order"
+  in_validator="$(sed -n 's/^  \(([a-z])\) \([a-z_]*\) .*/\1 \2/p' "$VALIDATOR")"
+  in_command="$(sed -n 's/^| \(([a-z])\) `\([a-z_]*\)` |.*/\1 \2/p' "$COMMAND")"
+  if [ "$(printf '%s\n' "$in_validator" | wc -l | tr -d ' ')" = 7 ] && [ "$in_validator" = "$in_command" ]; then
+    PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$label"
+  else
+    FAIL=$(( FAIL + 1 )); printf 'FAIL  %s\n      validator: %s\n      command:   %s\n' "$label" "$in_validator" "$in_command"
+  fi
+  label="commands/stridify.md says to show the warnings before the question, for a document and for --batch"
+  if [ "$(grep -c 'warning:`.*word for word before the Step 8.5 question' "$COMMAND")" = 2 ]; then
+    PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$label"
+  else
+    FAIL=$(( FAIL + 1 )); printf 'FAIL  %s\n' "$label"
+  fi
+fi
 
 # --- summary --------------------------------------------------------------
 

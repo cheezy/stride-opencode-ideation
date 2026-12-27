@@ -2,12 +2,13 @@
 # lib/validate_batch.py.
 #
 # Each test feeds a fixture JSON document to the validator and asserts the
-# expected outcome (zero exit + no stderr for valid docs; non-zero exit with
-# a matching error substring for invalid docs).
+# expected outcome (zero exit + no stderr for valid docs; non-zero exit with a
+# matching error substring for invalid docs). Batch-Case also checks stdout,
+# where the warnings go; Assert-Ok does not look at it.
 #
 # Full-parity port: every assertion in test-validate-batch.sh has a 1:1
 # counterpart here, with the same case labels in the same order, except check
-# (f), which is all Python: five cases show that it runs here. Error
+# (f), which is all Python: ten cases show that it runs here. Error
 # substrings contain []-style brackets, so matching uses ordinal .Contains()
 # rather than -match/-like.
 #
@@ -82,6 +83,61 @@ function Write-Fixture([string]$name, [string]$content) {
     $path = Join-Path $TMP $name
     Set-Content -LiteralPath $path -Encoding UTF8 -Value $content
     return $path
+}
+
+# A batch with every graded field, changed by one line of Python: b is the batch,
+# g its goal and t its task. The .sh suite writes the same file. The changes hold
+# no double quote, which Windows PowerShell drops from an argument.
+$Make = Join-Path $TMP 'make.py'
+[System.IO.File]::WriteAllText($Make, @'
+import json, sys
+
+b = {
+    "source_spec": "a.md",
+    "source_spec_sha256": "0" * 64,
+    "decomposition_notes": "One goal.",
+    "goals": [{"title": "G", "type": "goal", "tasks": [{
+        "title": "T",
+        "type": "work",
+        "acceptance_criteria": "It works",
+        "testing_strategy": {"unit_tests": ["It works"]},
+        "security_considerations": ["None: no input is touched"],
+        "pitfalls": ["Do not guess"],
+        "patterns_to_follow": "lib/a.py",
+    }]}],
+}
+g = b["goals"][0]
+t = g["tasks"][0]
+exec(sys.argv[2])
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(b, f)
+
+'@)
+
+function Batch-Case([string]$kind, [string]$label, [string]$change, [string[]]$want = @()) {
+    # ok     exit 0, and no output at all
+    # warns  exit 0, nothing on stderr, and exactly these warnings on stdout
+    # fails  exit 1, nothing on stdout, and one line on stderr that holds the text
+    # Every made-up token holds Zq9, which no output may hold.
+    $why = @()
+    $file = Join-Path $TMP 'case.json'
+    & python3 $Make $file $change
+    if ($LASTEXITCODE -ne 0) { $why += 'the batch could not be made' }
+    $out = @(& python3 $Validator $file 2> $errFile) -join "`n"
+    $rc = $LASTEXITCODE
+    $err = Get-LastErr
+    $lines = if ($kind -ceq 'warns') { @($want | ForEach-Object { "stride-ideation: warning: $_" }) -join "`n" } else { '' }
+    if ($out -cne $lines) { $why += 'stdout is not as expected' }
+    if ($kind -ceq 'fails') {
+        if ($rc -ne 1) { $why += "exit $rc, not 1" }
+        if ($err.TrimEnd().Contains("`n")) { $why += 'stderr is not one line' }
+        if (-not $err.Contains($want[0])) { $why += "stderr does not hold: $($want[0])" }
+    } else {
+        if ($rc -ne 0) { $why += "exit $rc, not 0" }
+        if ($err.Length -ne 0) { $why += 'stderr is not empty' }
+    }
+    if ("$out$err".Contains('Zq9')) { $why += 'it shows the token' }
+    if ($why.Count -eq 0) { Pass $label } else { Fail $label "$($why -join '; '); stdout: $out; stderr: $err" }
 }
 
 Push-Location $Empty
@@ -296,6 +352,20 @@ try {
 {"goals": [{"title": "made-up-name-0002", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}
 '@
         Assert-Ok "(f) a value whose name is no secret's passes" $f
+        # Each stands where another check's message would repeat it.
+        foreach ($case in @(
+            @('(f) a secret as a stray root key is not printed', '{"made-up-key-0001": 1, "goals": []}'),
+            @('(f) a secret as the only root key is not printed', '{"made-up-key-0001": []}'),
+            @('(f) a secret as a goal''s type is not printed', '{"goals": [{"title": "G", "type": "made-up-key-0001", "tasks": []}]}'),
+            @('(f) a secret as a task''s type is not printed', '{"goals": [{"title": "G", "type": "goal", "tasks": [{"title": "T", "type": "made-up-key-0001"}]}]}'),
+            @('(f) a secret in a dependency is not printed', '{"goals": [{"title": "G", "type": "goal", "tasks": [{"title": "T", "type": "work", "dependencies": [["made-up-key-0001"]]}]}]}')
+        )) {
+            & python3 $Validator (Write-Fixture 'leak.json' $case[1]) 2> $errFile | Out-Null
+            $rc = $LASTEXITCODE
+            $err = Get-LastErr
+            if ($rc -eq 1 -and $err.Contains('the value of API_KEY from .env') -and -not $err.Contains('made-up-key-0001')) { Pass $case[0] }
+            else { Fail $case[0] "exit ${rc}: $err" }
+        }
         # The smoke test's fixture holds this value, so only an empty project lets it pass.
         [System.IO.File]::WriteAllText((Join-Path $project '.env'), "SMOKE_TOKEN=2026-05-12T120000-dark-mode-toggle-requirements.md`n")
         $label = '(f) the smoke test passes in another project, and does not open its .env files'
@@ -305,8 +375,97 @@ try {
         Pop-Location
     }
 
-    foreach ($fx in (Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'fixtures') -Filter '*-stride-batch.json' | Sort-Object Name)) {
-        Assert-Ok "fixture still validates: $($fx.Name)" $fx.FullName
+    # --- length limits, root keys and warnings ---------------------------------
+
+    Batch-Case ok 'a batch with all five graded fields passes without a word' 'pass'
+    Batch-Case ok '(g) a goal''s title of 254 characters passes' 'g[''title''] = ''x'' * 254'
+    Batch-Case ok '(g) a goal''s title of 255 characters passes' 'g[''title''] = ''x'' * 255'
+    Batch-Case fails '(g) a goal''s title of 256 characters is refused' 'g[''title''] = ''x'' * 256' @('goals[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
+    Batch-Case ok '(g) a task''s title of 254 characters passes' 't[''title''] = ''x'' * 254'
+    Batch-Case ok '(g) a task''s title of 255 characters passes' 't[''title''] = ''x'' * 255'
+    Batch-Case fails '(g) a task''s title of 256 characters is refused' 't[''title''] = ''x'' * 256' @('goals[0].tasks[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
+    Batch-Case ok '(g) a security_considerations entry of 254 characters passes' 't[''security_considerations''] = [''a'', ''x'' * 254]'
+    Batch-Case ok '(g) a security_considerations entry of 255 characters passes' 't[''security_considerations''] = [''a'', ''x'' * 255]'
+    Batch-Case fails '(g) a security_considerations entry of 256 characters is refused' 't[''security_considerations''] = [''a'', ''x'' * 256]' @('goals[0].tasks[0].security_considerations[1] is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
+    Batch-Case fails '(g) a goal''s own security_considerations entry of 256 characters is refused' 'g[''security_considerations''] = [''x'' * 256]' @('goals[0].security_considerations[0] is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
+    Batch-Case ok '(g) 255 accented characters pass' 't[''title''] = chr(233) * 255'
+    Batch-Case ok '(g) 255 emoji pass' 't[''title''] = chr(0x1F600) * 255'
+    Batch-Case fails '(g) 256 emoji are refused' 't[''title''] = chr(0x1F600) * 256' @('goals[0].tasks[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
+    Batch-Case ok '(g) security_considerations given as one long text is not measured letter by letter' 't[''security_considerations''] = ''x '' * 300'
+    Batch-Case ok '(g) pitfalls and key_files notes have no limit' 't[''pitfalls''] = [''x'' * 900]; t[''key_files''] = [{''file_path'': ''a'', ''note'': ''x'' * 900, ''position'': 0}]'
+    Batch-Case ok '(b) the audit keys alone beside goals pass' 'b[''decomposition_notes''] = '''''
+    Batch-Case fails '(b) an unexpected key beside goals is refused and named' 'b[''zebra''] = 1; b[''agent_name''] = ''x''' @('root has unexpected key(s) alongside ''goals'': ''agent_name'', ''zebra'' —')
+    Batch-Case fails '(b) an unexpected key shaped like a token is refused and not shown' 'b[''stride_dev_Zq9madeup01''] = 1' @('alongside ''goals'': <hidden: may be a key or token> —')
+    Batch-Case fails '(b) the same key in place of goals is not shown' 'del b[''goals'']; b[''stride_dev_Zq9madeup01''] = 1' @('saw unexpected key(s): <hidden: may be a key or token>)')
+    Batch-Case fails '(d) a task type shaped like a token is not shown' 't[''type''] = ''stride_dev_Zq9madeup01''' @('must be ''work'' or ''defect'', got <hidden: may be a key or token>')
+    Batch-Case fails '(d) a goal type shaped like a token is not shown' 'g[''type''] = ''stride_dev_Zq9madeup01''' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(e) a dependency that holds a token is not shown' 't[''dependencies''] = [{''a'': ''Bearer Zq9madeup-01''}]' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(d) a task type that is a list holding a Bearer value after a tab is not shown' 't[''type''] = [''Bearer\tZq9madeup-01'']' @('must be ''work'' or ''defect'', got <hidden: may be a key or token>')
+    Batch-Case fails '(d) a goal type that is an object holding a Bearer value after a line break is not shown' 'g[''type''] = {''a'': ''Bearer\nZq9madeup-01''}' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(e) a dependency that is a list holding a Bearer value after a tab is not shown' 't[''dependencies''] = [[''Bearer\tZq9madeup-01'']]' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(e) a dependency with a key that is a Bearer value after a line break is not shown' 't[''dependencies''] = [{''Bearer\nZq9madeup-01'': 1}]' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(b) an unexpected key like another service''s key is not shown' 'b[''sk-Zq9-made-up-01''] = 1' @('alongside ''goals'': <hidden: may be a key or token> —')
+    Batch-Case fails '(d) a goal type like another service''s key is not shown' 'g[''type''] = ''sk-Zq9-made-up-01''' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(d) a task type like another service''s key is not shown' 't[''type''] = ''sk-Zq9-made-up-01''' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(e) a dependency that holds another service''s key is not shown' 't[''dependencies''] = [{''sk-Zq9-made-up-01'': 1}]' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(d) a task type of 11 characters with a digit is shown' 't[''type''] = ''user-story1''' @('got ''user-story1''')
+    Batch-Case fails '(d) a task type of 12 characters with a digit is not shown' 't[''type''] = ''user-story12''' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(d) a task type of 40 letters is shown' 't[''type''] = ''x'' * 40' @('got ''xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx''')
+    Batch-Case fails '(d) a task type of 41 letters is not shown' 't[''type''] = ''x'' * 41' @('got <hidden: may be a key or token>')
+    Batch-Case fails '(e) a dependency that is a fraction is shown' 't[''dependencies''] = [1.5]' @('got 1.5')
+    Batch-Case warns 'a key like another service''s key is hidden in the warning' 't[''sk-Zq9-made-up-01''] = ''stride_dev_Zq9madeup01''' @('goals[0].tasks[0].<hidden key> is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it')
+    Batch-Case warns 'acceptance_criteria missing gives one warning' 'del t[''acceptance_criteria'']' @('goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'acceptance_criteria as an empty list gives one warning' 't[''acceptance_criteria''] = []' @('goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'acceptance_criteria as an empty object gives one warning' 't[''acceptance_criteria''] = {}' @('goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'acceptance_criteria of only spaces gives one warning' 't[''acceptance_criteria''] = '' '' + chr(10) + chr(9)' @('goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'testing_strategy missing gives one warning' 'del t[''testing_strategy'']' @('goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'testing_strategy as an empty list gives one warning' 't[''testing_strategy''] = []' @('goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'testing_strategy as an empty object gives one warning' 't[''testing_strategy''] = {}' @('goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'testing_strategy of only spaces gives one warning' 't[''testing_strategy''] = '' '' + chr(10) + chr(9)' @('goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'security_considerations missing gives one warning' 'del t[''security_considerations'']' @('goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'security_considerations as an empty list gives one warning' 't[''security_considerations''] = []' @('goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'security_considerations as an empty object gives one warning' 't[''security_considerations''] = {}' @('goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'security_considerations of only spaces gives one warning' 't[''security_considerations''] = '' '' + chr(10) + chr(9)' @('goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'pitfalls missing gives one warning' 'del t[''pitfalls'']' @('goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'pitfalls as an empty list gives one warning' 't[''pitfalls''] = []' @('goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'pitfalls as an empty object gives one warning' 't[''pitfalls''] = {}' @('goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'pitfalls of only spaces gives one warning' 't[''pitfalls''] = '' '' + chr(10) + chr(9)' @('goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'patterns_to_follow missing gives one warning' 'del t[''patterns_to_follow'']' @('goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'patterns_to_follow as an empty list gives one warning' 't[''patterns_to_follow''] = []' @('goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'patterns_to_follow as an empty object gives one warning' 't[''patterns_to_follow''] = {}' @('goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'patterns_to_follow of only spaces gives one warning' 't[''patterns_to_follow''] = '' '' + chr(10) + chr(9)' @('goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'a graded field of null gives one warning' 't[''pitfalls''] = None' @('goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'a list of empty texts counts as empty' 't[''pitfalls''] = ['''', '' '']' @('goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'a testing_strategy whose lists are all empty counts as empty' 't[''testing_strategy''] = {''unit_tests'': [], ''coverage_target'': ''''}' @('goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case ok 'a testing_strategy with one filled list is not empty' 't[''testing_strategy''] = {''unit_tests'': [], ''manual_tests'': [''Look'']}'
+    Batch-Case warns 'a task with only its title and type gives five warnings' 'g[''tasks''] = [{''title'': ''T'', ''type'': ''work''}]' @('goals[0].tasks[0].acceptance_criteria is missing or empty - Stride grades it when the task is reviewed', 'goals[0].tasks[0].testing_strategy is missing or empty - Stride grades it when the task is reviewed', 'goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed', 'goals[0].tasks[0].pitfalls is missing or empty - Stride grades it when the task is reviewed', 'goals[0].tasks[0].patterns_to_follow is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case warns 'the warning names the right goal and task' 'b[''goals''].append({''title'': ''H'', ''type'': ''goal'', ''tasks'': [dict(t), dict(t, pitfalls=[])]})' @('goals[1].tasks[1].pitfalls is missing or empty - Stride grades it when the task is reviewed')
+    Batch-Case fails 'a batch that is refused gives no warning' 't[''pitfalls''] = []; t[''title''] = ''x'' * 256' @('goals[0].tasks[0].title is 256 characters long — Stride takes at most 255 there and refuses the whole batch')
+    Batch-Case warns 'a text shaped like a Stride token gives a warning that names its place and not its value' 't[''description''] = ''use stride_dev_Zq9madeup01 here''' @('goals[0].tasks[0].description is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it')
+    Batch-Case warns 'a text shaped like a Bearer value gives a warning that names its place and not its value' 't[''testing_strategy''][''unit_tests''].append(''send bearer Zq9madeup-01'')' @('goals[0].tasks[0].testing_strategy.unit_tests[1] is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it')
+    Batch-Case warns 'a token in decomposition_notes gives a warning' 'b[''decomposition_notes''] = ''stride_dev_Zq9madeup01''' @('decomposition_notes is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it')
+    Batch-Case warns 'a key that is itself shaped like a token is hidden in the warning' 't[''technical_details''] = {''stride_dev_Zq9madeup01'': {''a'': ''Bearer Zq9madeup-01''}}' @('goals[0].tasks[0].technical_details.<hidden key> is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it', 'goals[0].tasks[0].technical_details.<hidden key>.a is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it')
+    Batch-Case warns 'a line break in a key cannot make a second line' 't[''a'' + chr(10) + ''b''] = ''stride_dev_Zq9madeup01''' @('goals[0].tasks[0].a\nb is shaped like a key or token - take it out if it is one: the batch is committed, and everyone on the board can read it')
+    Batch-Case ok 'words that only look like the start of a token pass' 't[''description''] = ''Bearer authentication reads stride_dev_token_name from the bearer header'''
+
+    # --- the shipped batches and the command's table ----------------------------
+
+    $Bundle = Split-Path -Parent $PSScriptRoot
+    foreach ($fx in (Get-ChildItem -LiteralPath (Join-Path $Bundle 'fixtures') -Filter '*-stride-batch.json' | Sort-Object Name)) {
+        $label = "fixture still validates, without a warning: $($fx.Name)"
+        $out = @(& python3 $Validator $fx.FullName 2> $errFile) -join "`n"
+        if ($LASTEXITCODE -eq 0 -and "$out$(Get-LastErr)".Length -eq 0) { Pass $label } else { Fail $label "$out $(Get-LastErr)" }
+    }
+
+    # An installed copy of lib/ has no commands/ of its own beside it.
+    $command = Join-Path (Join-Path $Bundle 'commands') 'stridify.md'
+    if (Test-Path -LiteralPath $command) {
+        $inValidator = @([regex]::Matches([System.IO.File]::ReadAllText($Validator), '(?m)^  (\([a-z]\)) ([a-z_]+) ') | ForEach-Object { "$($_.Groups[1].Value) $($_.Groups[2].Value)" })
+        $inCommand = @([regex]::Matches([System.IO.File]::ReadAllText($command), '(?m)^\| (\([a-z]\)) `([a-z_]+)` \|') | ForEach-Object { "$($_.Groups[1].Value) $($_.Groups[2].Value)" })
+        $label = "the table in commands/stridify.md lists the validator's checks, in its order"
+        if ($inValidator.Count -eq 7 -and ($inValidator -join ',') -ceq ($inCommand -join ',')) { Pass $label } else { Fail $label "validator: $inValidator; command: $inCommand" }
+        $label = 'commands/stridify.md says to show the warnings before the question, for a document and for --batch'
+        if ([regex]::Matches([System.IO.File]::ReadAllText($command), '(?m)warning:`.*word for word before the Step 8\.5 question').Count -eq 2) { Pass $label } else { Fail $label }
     }
 } finally {
     Pop-Location

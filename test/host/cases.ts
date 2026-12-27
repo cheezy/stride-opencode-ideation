@@ -191,6 +191,12 @@ const FIXTURE = "fixtures/2026-05-12T120000-dark-mode-toggle";
 const { goals, decomposition_notes } = JSON.parse(inRepo(`${FIXTURE}-stride-batch.json`));
 /** What the decomposer answers. */
 const DECOMPOSED = { decomposition_notes, goals };
+/** An answer that leaves a graded field out, and what the validator says about it. */
+const THIN = { decomposition_notes, goals: goals.map((goal: { tasks: Record<string, unknown>[] }, g: number) => ({
+  ...goal,
+  tasks: goal.tasks.map(({ security_considerations, ...task }, t) => (g === 0 && t === 0 ? task : { ...task, security_considerations })),
+})) };
+const THIN_WARNING = "stride-ideation: warning: goals[0].tasks[0].security_considerations is missing or empty - Stride grades it when the task is reviewed";
 const TASKS: number = goals.flatMap((goal: { tasks: unknown[] }) => goal.tasks).length;
 /** The first goal's name holds an `@path` too: the command puts that name into the prompt by itself. */
 const GOAL = "Kanban app @.env";
@@ -206,6 +212,8 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 
 const YES = "Create them";
 const NO = "Do not create";
+
+const VALIDATE = 'validate_batch.py" .stride/';
 
 /** Steps 8.5 and 9 of /stridify: the preview, the question, and then the upload or the line for a no. */
 function* approveAndShip(command: Command, answer: string, uploadFails = false): Generator<Action, void, string> {
@@ -232,15 +240,18 @@ function* decomposerPrompt(command: Command, shell: Shell, goal: string): Genera
   return `Requirements document:\n\n${yield* command.block("# The text for the prompt")}`;
 }
 
-function stridify(key: string, shell: Shell, project: string, path: string, goal: string): Play {
+function stridify(key: string, shell: Shell, project: string, path: string, goal: string, thin: boolean): Play {
   return {
     key,
-    agents: { "requirements-decomposer": steered(project, fenced(DECOMPOSED)) },
+    agents: { "requirements-decomposer": steered(project, fenced(thin ? THIN : DECOMPOSED)) },
     *main(received): Script {
       const command = new Command(received, { REQUIREMENTS_PATH: path, GOAL_ARG: goal, GOAL_SLUG: "" });
       const batch = yield* agentJson("requirements-decomposer", key, yield* decomposerPrompt(command, shell, goal));
       yield* write(join(project, ".stride/stridify-subagent-output.json"), JSON.stringify(batch));
-      yield* command.block('validate_batch.py" .stride/');
+      // The case checks what a warning says; any other line of the plugin's fails here.
+      const checked = yield* command.block(VALIDATE, thin);
+      const said = checked.split("\n").filter((line) => line.startsWith("stride-ideation:"));
+      if (thin && said.join("\n") !== THIN_WARNING) throw new Error(`the validator did not give its one warning: ${checked}`);
       yield* command.block("RECHECKED_PATH=");
       const { TARGET_PATH, SOURCE_SPEC, SOURCE_SHA } = command.values;
       const stamped = { source_spec: SOURCE_SPEC, source_spec_sha256: SOURCE_SHA, ...batch };
@@ -385,7 +396,7 @@ function commitProblems({ git }: Left, subject: string, file: string): string[] 
   ];
 }
 
-function uploadProblems(left: Left): string[] {
+function uploadProblems(left: Left, batch = goals): string[] {
   const { posts } = left.stride;
   if (posts.length !== 1) return [`${posts.length} batches were sent, not 1`];
   const [{ authorization, contentType, body }] = posts;
@@ -393,7 +404,7 @@ function uploadProblems(left: Left): string[] {
     ...differs("the authorization", `Bearer ${TOKEN}`, authorization),
     ...differs("the content type", "application/json", contentType),
     // No other key: the notes and the audit fields are not Stride's.
-    ...differs("the batch sent", { goals }, JSON.parse(body)),
+    ...differs("the batch sent", { goals: batch }, JSON.parse(body)),
     ...lacks("the result", lastResult(left), "G9001", `W${9000 + TASKS}`, "Batch shipped successfully."),
   ];
 }
@@ -419,7 +430,13 @@ const TITLE = "# Dark mode toggle";
 const quotedAt = (text: string) => text.replaceAll("@", "`@`");
 const requirementsPath = (key: string) => `docs/ideation/${STAMP}-${key}-requirements.md`;
 
-function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case {
+/** What the model was shown up to the question, and must hold the warning. */
+function warningProblems({ playing }: Left): string[] {
+  const asked = playing.steps.findIndex(({ action }) => action.do === "ask");
+  return lacks("what came before the question", playing.steps.slice(0, Math.max(asked, 0)).map(({ result }) => result).join("\n"), THIN_WARNING);
+}
+
+function stridifyCase(name: string, key: string, shell: Shell, { goal = "", thin = false } = {}): Case {
   const path = requirementsPath(key);
   const args = goal ? `${path} --goal ${goal}` : path;
   const slug = goal ? `${key}-${GOAL_SLUG}` : key;
@@ -430,7 +447,7 @@ function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case 
     command: "stridify",
     args,
     documents: { [path]: DOCUMENT, ...(goal && { "opencode.json": ALLOW_ALL }) },
-    play: (project) => stridify(key, shell, project, path, goal),
+    play: (project) => stridify(key, shell, project, path, goal, thin),
     check(left) {
       const sent = left.playing.agents.map(({ prompt }) => prompt).join("\n");
       const batch = join(left.project, file);
@@ -439,7 +456,8 @@ function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case 
       return [
         ...dispatchProblems(left),
         ...differs("how many agents were started", 1, left.playing.agents.length),
-        ...uploadProblems(left),
+        ...uploadProblems(left, thin ? THIN.goals : goals),
+        ...(thin ? warningProblems(left) : []),
         ...commitProblems(left, `stride-ideation: decomposition for ${key}${goal && ` goal ${GOAL_SLUG}`}`, file),
         ...differs("source_spec", path, source_spec),
         ...differs("source_spec_sha256", sha256(DOCUMENT), source_spec_sha256),
@@ -556,7 +574,7 @@ const agentErrorCase = (host: Host, shell: Shell): Case =>
 export function commandCases(host: Host, shell: Shell): Case[] {
   const both = [
     stridifyCase("/stridify, from a document to created goals", "hk-whole", shell),
-    stridifyCase("/stridify --goal 1 sends one batch, of that goal", "hk-goal", shell, "1"),
+    stridifyCase("/stridify --goal 1 sends one batch, of that goal", "hk-goal", shell, { goal: "1" }),
     batchCase("/stridify --batch sends that one batch", "hk-batch", shell),
     ideateCase("/ideate commits only its document for a new topic", "hk-topic", shell, {
       topic: 'Ping users at $100 "hk-topic" & it\'s `late`',
@@ -567,6 +585,7 @@ export function commandCases(host: Host, shell: Shell): Case[] {
   if (shell === "zsh") return both;
   return [
     ...both,
+    stridifyCase("/stridify with a graded field missing shows the warning before the question and still creates the goal", "hk-thin", shell, { thin: true }),
     agentErrorCase(host, shell),
     noBatchCase("an agent's answer with no JSON ends /stridify after one start", "hk-prose", shell, { answer: "I cannot decompose this." }),
     shellMarkCase("a shell mark in the arguments of /stridify runs before the model is asked", "hk-mark-s", "stridify"),

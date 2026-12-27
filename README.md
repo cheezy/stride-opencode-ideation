@@ -40,32 +40,87 @@ The two native slash commands:
 
 OpenCode discovers skills in `.opencode/skills/`, commands in `.opencode/commands/`, and agents in `.opencode/agents/`, and reads `AGENTS.md` from the project root (or their equivalents in its global folder, for which the installer takes `$XDG_CONFIG_HOME/opencode/` when that variable holds an absolute path, else `~/.config/opencode/`).
 
+### What you need
+
+- OpenCode 1 or OpenCode 2. The installation is the same for both.
+- `git`, and for `/stridify` also `python3` and `curl`.
+- On Windows, [Git Bash](https://gitforwindows.org) or WSL as OpenCode's shell. The commands run bash steps, which PowerShell cannot run.
+
 ### Using the bundled installer
 
+Clone the bundle outside your project, so that the clone does not end up in your project's repository:
+
 ```bash
-git clone https://github.com/cheezy/stride-opencode-ideation.git
-
-# Project-local (.opencode/ in the current directory)
-./stride-opencode-ideation/install.sh
-
-# Global ($XDG_CONFIG_HOME/opencode/ when that is set to an absolute path, else ~/.config/opencode/)
-./stride-opencode-ideation/install.sh --global
+git clone https://github.com/cheezy/stride-opencode-ideation.git "$HOME/stride-opencode-ideation"
 ```
 
-On Windows, use the PowerShell installer:
+Then install it into one project, from that project's root folder. It goes into `.opencode/` there:
+
+```bash
+cd ~/my-project
+"$HOME/stride-opencode-ideation/install.sh"
+```
+
+Or install it for all projects. It goes into `$XDG_CONFIG_HOME/opencode/` when that variable holds an absolute path, else into `~/.config/opencode/`:
+
+```bash
+"$HOME/stride-opencode-ideation/install.sh" --global
+```
+
+On Windows, use the PowerShell installer, for one project or for all:
 
 ```powershell
-.\stride-opencode-ideation\install.ps1            # project-local
-.\stride-opencode-ideation\install.ps1 -Global    # global
+cd ~\my-project
+& "$HOME\stride-opencode-ideation\install.ps1"
 ```
 
-Or install without cloning first (the script downloads the bundle itself):
+```powershell
+& "$HOME\stride-opencode-ideation\install.ps1" -Global
+```
+
+Or install without cloning first (the script downloads the bundle itself), into one project from its root folder, or for all projects:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cheezy/stride-opencode-ideation/main/install.sh | bash
 ```
 
+```bash
+curl -fsSL https://raw.githubusercontent.com/cheezy/stride-opencode-ideation/main/install.sh | bash -s -- --global
+```
+
+Restart OpenCode afterwards; OpenCode 2 keeps a background server, so run `opencode service restart` first. It then lists `/ideate` and `/stridify`.
+
 The installer only copies from a directory that is this bundle — one that has `commands/stridify.md`, `commands/ideate.md` and `lib/filename.sh`. Piped like this, it has no directory of its own, so it always downloads the bundle; it never mistakes your project (even one with its own `AGENTS.md` and `skills/`) for the bundle, and it never reads or copies `.stride_auth.md`. The piped form installs whatever is on `main` at that moment, unpinned and unverified; to install a release you have reviewed, clone its tag instead (`git clone --depth 1 --branch v<version> https://github.com/cheezy/stride-opencode-ideation.git`) and run that checkout's `install.sh`.
+
+#### Updating
+
+Get the new version and run the installer again, in each project that has an install of its own and once for a global one if you have it. Then restart OpenCode; with OpenCode 2, run `opencode service restart` first.
+
+These steps use the clone in your home folder, as above. The README of 0.5.0 and before had you clone into the folder you were in, perhaps inside your project: use that folder instead, or make a new clone as above.
+
+```bash
+git -C "$HOME/stride-opencode-ideation" pull
+cd ~/my-project
+"$HOME/stride-opencode-ideation/install.sh"
+```
+
+For a global install, the last step is:
+
+```bash
+"$HOME/stride-opencode-ideation/install.sh" --global
+```
+
+On Windows, in PowerShell, with `-Global` at the end of the last line for a global install:
+
+```powershell
+git -C "$HOME\stride-opencode-ideation" pull
+cd ~\my-project
+& "$HOME\stride-opencode-ideation\install.ps1"
+```
+
+If you cloned a tag, clone the new tag into a new folder instead of pulling. If you installed with `curl`, run the same line again.
+
+The installer replaces the installed commands, agents, skill and helpers, so changes you made in those files are lost. That includes a `grep: allow` you took out of the agents. In `AGENTS.md` it changes only its own block. When you have both a project install and a global one, update both.
 
 #### Where the files go
 
@@ -102,33 +157,47 @@ confined to a clearly delimited **managed block**:
 
 ### Manual install
 
+Into one project, from its root folder. Run all blocks in the same terminal.
+
+Clone the bundle into a new temporary folder:
+
 ```bash
-git clone https://github.com/cheezy/stride-opencode-ideation.git /tmp/stride-opencode-ideation
+SRC="$(mktemp -d)"
+git clone https://github.com/cheezy/stride-opencode-ideation.git "$SRC"
+```
 
+Copy the skill, the commands and the agents:
+
+```bash
 mkdir -p .opencode/skills .opencode/commands .opencode/agents
-cp -R /tmp/stride-opencode-ideation/skills/.   .opencode/skills/
-cp -R /tmp/stride-opencode-ideation/commands/. .opencode/commands/
-cp     /tmp/stride-opencode-ideation/agents/*.md .opencode/agents/
+cp -R "$SRC/skills/." .opencode/skills/
+cp -R "$SRC/commands/." .opencode/commands/
+cp "$SRC"/agents/*.md .opencode/agents/
+```
 
-# AGENTS.md: NEVER copy over an existing file — that clobbers your own
-# content, which the installer scripts go out of their way to preserve.
-# If you have no AGENTS.md yet, copy the plugin's:
-[ -f AGENTS.md ] || cp /tmp/stride-opencode-ideation/AGENTS.md ./AGENTS.md
-# If you already have one, APPEND the plugin's guidance as the managed
-# block instead (mirroring what install.sh does):
-#   { echo; echo '<!-- BEGIN stride-ideation -->'; \
-#     cat /tmp/stride-opencode-ideation/AGENTS.md; \
-#     echo '<!-- END stride-ideation -->'; } >> AGENTS.md
-# (Or simply run ./install.sh, which handles create/refresh/append safely.)
+Copy the helpers and the fixtures into a `stride-ideation/` directory of their own, side by side. `/stridify` and `/ideate` need the helpers, and the smoke test needs the fixtures. The last line removes the bundle's own tests, which are of no use in your project:
 
-# /stridify also needs the lib/ helpers and (for the smoke test) fixtures/,
-# in their own stride-ideation/ directory (keep lib/ and fixtures/ siblings)
+```bash
 mkdir -p .opencode/stride-ideation
-cp -R /tmp/stride-opencode-ideation/lib       .opencode/stride-ideation/
-cp -R /tmp/stride-opencode-ideation/fixtures  .opencode/stride-ideation/
-# The bundle's own tests are of no use in your project
+cp -R "$SRC/lib" .opencode/stride-ideation/
+cp -R "$SRC/fixtures" .opencode/stride-ideation/
 rm -f .opencode/stride-ideation/lib/test-* .opencode/stride-ideation/lib/both_shells.sh
 ```
+
+Add the guidance to your `AGENTS.md`. Never copy the bundle's file over your own: that would replace your content. This adds it as the managed block that `install.sh` writes, unless the block is there already:
+
+```bash
+if [ -s "$SRC/AGENTS.md" ] && ! grep -qsxF '<!-- BEGIN stride-ideation -->' AGENTS.md; then
+  {
+    echo
+    echo '<!-- BEGIN stride-ideation -->'
+    cat "$SRC/AGENTS.md"
+    echo '<!-- END stride-ideation -->'
+  } >> AGENTS.md
+fi
+```
+
+Restart OpenCode afterwards, as after the installer.
 
 There is **no `"plugin"` step** — this bundle ships no TypeScript plugin.
 
@@ -142,7 +211,7 @@ There is **no `"plugin"` step** — this bundle ships no TypeScript plugin.
 - **User Email:** `you@example.com`
 ```
 
-Add `.stride_auth.md` to your `.gitignore` — it holds a secret token. The bundled `.gitignore` already excludes it. `/ideate` needs no credentials.
+Add `.stride_auth.md` to your project's `.gitignore` — it holds a secret token, and the installer does not do this for you. `/ideate` needs no credentials.
 
 Both commands commit what they write, so start OpenCode in a git repository or in one of its subfolders; anywhere else they say so before their first question and stop. Their scratch files go into `.stride/`, which keeps itself out of git with a `.gitignore` of its own; your project's `.gitignore` is not changed.
 
@@ -211,13 +280,18 @@ for suite in lib/test-*.sh; do bash "$suite" || break; done
 They cannot show that OpenCode finds the bundle or that its commands work there. The host test does: it installs the bundle with `install.sh` and works `/ideate` and `/stridify` inside a real OpenCode 1 and a real OpenCode 2.
 
 ```bash
-bun test/host/run.ts      # both OpenCode versions, about a minute
-bun test ./test/host      # the tests of the host test's own parts, without OpenCode
+bun test/host/run.ts
+```
+
+It takes about a minute and a half. The tests of its own parts run without OpenCode:
+
+```bash
+bun test ./test/host
 ```
 
 It needs [Bun](https://bun.sh), `git`, `curl`, `python3`, `zsh`, and `unzip` and `lsof` on macOS or `tar` on Linux. It exits with 0 only when every case passed in both versions.
 
-- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, a decomposer that ends with an error, one that answers without JSON, a harmless shell mark in the arguments of each command, each command in a folder that is not a git repository, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question. It checks that each start of an agent gives exactly one agent, and that in OpenCode 2 its answer comes in the later message that the commands describe. In each case that starts an agent, the agent first tries to read secret files and OpenCode's saved tool output, run a command, write a file and start another agent; its document names secret files with `@`, and one of the projects has settings that allow everything.
+- **What it runs.** The commands, agents and skill are listed after a project install and after a global one; `/stridify` works from the global one; `/stridify` whole, with `--goal` and with `--batch`, and `/ideate` for a new topic and with `--continue`, each in bash and in zsh; and, in bash, a decomposer that ends with an error, one that answers without JSON, a harmless shell mark in the arguments of each command, each command in a folder that is not a git repository, an upload that Stride refuses (422), one that fails (500), one to a server that is not there, and a no at the question. It checks that each start of an agent gives exactly one agent, and that in OpenCode 2 its answer comes in the later message that the commands describe. In each case that starts an agent, the agent first tries to read secret files and OpenCode's saved tool output, run a command, write a file and start another agent; its document names secret files with `@`, and one of the projects has settings that allow everything.
 - **What it downloads.** The two pinned OpenCode releases, about 180 MB together, from OpenCode's GitHub releases, into a temporary folder. Each is checked against its pinned checksum before it is unpacked. To download them only once, save them as `<folder>/<version>/<file name>` (the run prints the names and addresses) and name the folder:
 
   ```bash
@@ -225,7 +299,7 @@ It needs [Bun](https://bun.sh), `git`, `curl`, `python3`, `zsh`, and `unzip` and
   ```
 
 - **What it touches.** A scripted model and a stand-in for the Stride API answer on `127.0.0.1`. The home, the settings and the projects are temporary and the token is made up, so it reads no OpenCode settings, account or `.stride_auth.md` of yours, and it leaves a running OpenCode alone. OpenCode 2 also reads settings in the folders above a project, so the run stops at its start when there are any above your temporary folder (`TMPDIR`), and names them. It also stops there when an `HTTP_PROXY` of yours would get its requests to OpenCode; add `127.0.0.1` to `NO_PROXY` then. It opens its terminals' sockets in `/tmp/opencode-pty-<your user id>`; they are gone at the end, and so is that folder if the run made it. An address anywhere else that something calls through the usual proxy variables is refused and fails the run. At the end, also after Ctrl-C, it stops what it started and removes its folder; only `kill -9` prevents that.
-- **What it does not cover.** What a real model writes or whether it follows the command's text: the model is scripted. Nor `--yes`, `--input`, the decomposer's retries after an overload or a network failure, taking up or dropping an unfinished `/ideate` draft, commands worked from a global install, `install.ps1` and the PowerShell helpers, and OpenCode versions other than the pinned ones. It does not look for the machine-wide settings that an administrator can set for OpenCode.
+- **What it does not cover.** What a real model writes or whether it follows the command's text: the model is scripted. Nor `--yes`, `--input`, the decomposer's retries after an overload or a network failure, taking up or dropping an unfinished `/ideate` draft, `/ideate` from a global install, `install.ps1` and the PowerShell helpers, and OpenCode versions other than the pinned ones. It does not look for the machine-wide settings that an administrator can set for OpenCode.
 
 To move to a newer OpenCode, change the version and checksums in `RELEASES` in `test/host/setup.ts`.
 

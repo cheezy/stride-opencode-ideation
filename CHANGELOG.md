@@ -5,70 +5,67 @@ All notable changes to the Stride Ideation extension for OpenCode are documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-27
 
-### Fixed — a global install goes where OpenCode looks, and leaves out the bundle's own tests (D564)
+`/ideate` and `/stridify` now work in the real OpenCode 1 and OpenCode 2, in zsh as well as bash. In 0.5.0, `/stridify` failed at once in zsh, the usual shell on a Mac.
 
-- **With `XDG_CONFIG_HOME` set, a global install was reported as done and OpenCode listed none of it.** OpenCode then reads `$XDG_CONFIG_HOME/opencode`, and both installers always wrote to `~/.config/opencode`. They now use the first when the variable holds an absolute path and the second otherwise, and print the folder they used. OpenCode uses a relative value as it is, which the XDG rule says to ignore, so the installers then print a note. The commands look for their helpers in the same places. A project install has not changed.
-- **An older copy in `~/.config/opencode` stays there** and is named in one line, so you can remove it yourself.
-- **The installers copied the bundle's 34 test suites and any `__pycache__` into your project**, to be committed with it. They no longer do, and an update names the ones an earlier install left. `/stridify` no longer makes a `__pycache__` in the installed `lib/` either.
+**Run the installer again to get these fixes:** in each project that has an install of its own, and with `--global` for a global one. Then restart OpenCode; OpenCode 2 keeps a background server, so run `opencode service restart` first. The README's new section "Updating" has the steps. The installer replaces the installed commands, agents and skill, so changes you made in those files are lost; your own text in `AGENTS.md` stays.
+
+**One thing works differently:** `/stridify --batch` now needs a git repository, as the other ways to start the commands do.
+
+### Security — the agents have only the tools they need, and `read` refuses `.env` and other common secret files (D560)
+
+- **The two agents could open `.env`, `.stride_auth.md` and key files without asking you.** They now have `read` and `grep` and nothing else. `read` refuses `.stride_auth.md`, names with `.env` in them, and names that end in `.pem` or `.key`. `.env.example` stays readable, and so does a secret in a file with another name.
+- **If you ran an earlier version in a project with real secrets**, a secret can have reached your model provider, or a committed requirements document or batch. Look in those files, but finding nothing there does not show that the provider never got it. Replace every secret that an agent may have opened, your Stride token included.
+- **In OpenCode 2 they could start another agent, which could run commands.** They no longer can. A tool that a later OpenCode adds is off for them too.
+- **In OpenCode 1, a requirements document could bring a secret file to the model by naming it.** `/ideate` and `/stridify` now write such names so that OpenCode does not attach the file.
+- **In OpenCode 1 they could read OpenCode's saved tool output**, which can hold what an earlier command printed. They can no longer open its normal folder.
+- **`/stridify` refuses a batch that holds a key, token or password from one of the project's `.env` files word for word**, when the value has at least 12 characters and no space, and names the key and the file, not the value. The README lists what it does not look for. The check that keeps your Stride token out of a batch now also finds one written with JSON escapes.
+- **Search can still return a line from a secret file.** OpenCode has no rule that prevents it. The README's new section "What the agents can and cannot do" says what that means for you.
+- **The README and both commands warn about shell marks in a command's arguments.** OpenCode runs them on your machine before the model sees anything, and a command cannot prevent it. Give text from a mail, a chat or a web page as a file or in a later message.
+
+### Fixed — both commands work when the shell is zsh (D559)
+
+- **`/stridify` failed at once, and `/ideate --continue` stopped before its first question.** A helper used a variable name that zsh ties to `PATH`, so the next command was not found. A new `/ideate` committed its document but offered the finished draft again the next time.
+- **With two unfinished drafts for a topic, zsh offered the older one.**
+- **Your zsh functions and hooks no longer change a step, nor do aliases on `git`, `grep`, `sed` or `cd`, or on anything the helpers run.** A `git` wrapper could stop `/ideate` with no message, `alias rm=trash` kept a finished draft, and `alias grep=rg` made `--goal` find nothing.
+- **Messages show a backslash in a path or a `--goal` value as you typed it**, and saving a draft again works when the shell has `noclobber` on.
+
+### Fixed — both commands follow OpenCode 2 (D561)
+
+- **The commands named only OpenCode 1's tools.** They now name both versions' tools and use the one the session offers.
+- **In OpenCode 2 an agent's answer comes later, in a message of its own.** `/stridify` could take the first reply for an answer without JSON and stop, or start the agent again. Both commands now say that the agent is working, stop, and go on when its answer comes.
+- **An agent's error in OpenCode 2 often names no cause.** `/stridify` now tries once more after such an error and then saves the prompt, so that you can go on later. It does not start an agent again that you stopped. Without an agent tool, `/stridify` saves the prompt too, and `/ideate` writes its document without the review.
+
+### Fixed — tasks arrive on the board complete, and a batch is refused before your yes, not after it (D562)
+
+- **Tasks could arrive with empty review fields.** The agent that writes the tasks is now told to fill `acceptance_criteria`, `testing_strategy`, `security_considerations`, `pitfalls` and `patterns_to_follow` in each one, and to add a `behaviour_test_matrix` when a task has tests for behaviour that it adds or changes.
+- **One title over 255 characters made Stride refuse the whole batch after your yes.** `/stridify` now finds it first, and also a security consideration that is too long and a key that does not belong beside `goals`.
+- **`/stridify` warns before its question** about an empty review field and about text shaped like a Stride token or a `Bearer` value. It names only the place of such text.
+
+### Fixed — the board shows who created the goals, and a missing repository is found first (D563)
+
+- **Goals and tasks showed no author.** They now carry the name of the agent that ran `/stridify`. A batch from an earlier version still goes out with `--batch`, without an author. When `/stridify` cannot finish and saves its prompt, the saved instructions say how to add the name.
+- **Outside a git repository, `/ideate` asked every question and `/stridify` ran the whole decomposition, and then the commit failed.** Both now check first and say what to do.
+- **`/stridify` left its scratch file under `.stride/` for git to commit.** The folder now keeps itself out of git; your project's own `.gitignore` is not changed. If git already tracks that file, `/stridify` stops and gives the command that takes it out.
+
+### Fixed — a global install goes where OpenCode looks, and the bundle's own tests stay out of your project (D564)
+
+- **With `XDG_CONFIG_HOME` set, a global install was reported as done and OpenCode listed none of it.** The installers now use `$XDG_CONFIG_HOME/opencode` when the variable holds an absolute path and `~/.config/opencode` otherwise, and print the folder they used. When they ignore a relative value, which OpenCode does not, they say so. A project install still goes to `.opencode/`.
+- **The installers copied the bundle's 34 test suites into your project.** They no longer do.
+- **Old files stay where they are.** The installer names an older global copy and old test suites, so that you can remove them yourself.
 - `install.ps1` also works from and in a folder whose name holds a `[`.
-- The command that a saved prompt gives for checking a batch now quotes the helpers' folder, which may hold a space.
-- The host test installs globally with `XDG_CONFIG_HOME` set, and works `/stridify` from that install in both versions of OpenCode.
 
-### Fixed — the board shows who created the goals, and both commands need a repository before their first question (D563)
+### Changed — the README (W3397)
 
-- **Goals and tasks showed no author.** `/stridify` said that it puts the running agent's name on each goal, and no step did. Step 8b now sets `created_by_agent` on every goal, replaces a name that the decomposer made up, and Step 8d does not commit a batch where one is missing or stands anywhere else (`lib/validate_batch.py --stamped`). The upload also carries the name as `agent_name` beside `goals`. A name of more than 255 characters, which Stride refuses, stops before the upload.
-- **An older batch file without the name still goes out with `--batch`**, as it is and without an empty `agent_name`.
-- **`/stridify` left its scratch file for git to commit** in a project that does not ignore `.stride/`. It now makes the folder as `/ideate` does, with a `.gitignore` inside, and stops when `.stride` is a symlink or a file, or when git would not ignore the scratch file. Your project's own `.gitignore` is not changed.
-- **Outside a git repository `/ideate` asked every question, and `/stridify` ran the whole decomposition, and then the commit failed.** Both now check first, say what to do and stop. A subfolder and a linked worktree work as before. `/stridify --batch` commits nothing and worked without a repository; it now needs one too.
-- The check that keeps your Stride token out of a batch now also finds one whose characters are written as JSON escapes.
-- A PowerShell test suite that an error ends early now fails; before, it reported success for the tests that had run.
-- The host test runs both commands in a folder without a repository, and checks the names in the request and what git status shows under `.stride/`.
-
-### Fixed — `/stridify` fills in the fields that Stride grades, and catches a title the server refuses (D562)
-
-- **Tasks reached the board with empty review fields.** `requirements-decomposer` had no rule for the five fields that the review queue grades, no `security_considerations` in its task shape and no filled `testing_strategy` example. Its rules, its shape and every example now carry `acceptance_criteria`, `testing_strategy`, `security_considerations`, `pitfalls` and `patterns_to_follow` with real content.
-- **It now writes a `behaviour_test_matrix`** for each task with a unit or integration test for behaviour it adds or changes: all seven categories, or none and a sentence that says why. Stride refuses a batch with a partial one.
-- **One title over 255 characters made the server refuse the whole batch after your yes.** `lib/validate_batch.py` has a new check, `length_limit`, for the titles of goals and tasks and for each entry of `security_considerations`, counted in characters.
-- **It refuses a key it does not know beside `goals`**, and names it. The local audit fields may stand there.
-- **It warns, and goes on, about an empty graded field and about text shaped like a Stride token or a Bearer value.** The second names only the place. Where a message repeats a key, a type or a dependency from the batch, it shows only a short plain word, and the check for values from your `.env` files now runs before those checks. `/stridify` shows you the warnings before its question, also with `--batch`.
-- The three fixture batches carry the graded fields and pass without a warning. `lib/test-validate-batch.sh` and its PowerShell mirror cover every check and warning on both sides of its limit, `lib/test-agents.sh` checks the decomposer's examples and fails on 7 broken copies, and the host test runs `/stridify` with a field missing.
-
-### Fixed — `/ideate` and `/stridify` follow OpenCode 2's tools and background agents (D561)
-
-- **The commands named only OpenCode 1's tools.** OpenCode 2 calls `bash` `shell` and `task` `subagent`, which takes the agent's name in `agent`. Both commands, the skill and `AGENTS.md` now name both and say to use the one the session offers.
-- **In OpenCode 2 an agent's answer comes later.** The call returns at once and says that the agent is working in the background; `/stridify` could take that for an answer without JSON and stop, or start the agent again. Each step that starts an agent now says to end the turn, go on from the later message with the result, and never start a second agent while the first is working. The start and its later result count as one attempt. When the call itself fails, no result follows, and the commands do not wait for one.
-- **An agent's error in OpenCode 2 often names no cause.** `/stridify` now tries once more after such an error and then saves the prompt, as it does after three overloads. In OpenCode 1 nothing changes. An agent that somebody stopped is not started again. A session with no agent tool at all saves the prompt too, and `/ideate` writes its document without the review.
-- **The README and both commands warn about shell marks in the arguments.** OpenCode runs an exclamation mark directly followed by text in backquotes as a command, before the model sees anything, and a command cannot prevent it. Give text from a mail, a chat or a web page as a file or in a later message.
-- `lib/test-command-templates.sh` checks all of this on the shipped files and fails on 25 broken copies. The host test now covers an agent that ends with an error, one that answers without JSON and a harmless shell mark in the arguments, in both versions, and counts the agents that each command starts. The retry and fallback suites, in bash and PowerShell, run the new outcomes and attempt counts.
-
-### Security — the agents have only the tools they need, and cannot read secret files (D560)
-
-- **`requirements-decomposer` and `requirements-reviewer` read `.env` without asking.** Their `tools:` map turned into a rule that allows every file, after OpenCode's own rule that asks before it reads `.env`. They now have a `permission` block that refuses `.env`, `.env.*`, `.envrc`, `.stride_auth.md`, `*.pem` and `*.key` in any folder and still reads `.env.example`. It also refuses the other ways to write these names that a Mac's disk takes for the same, such as `.ENV`, which OpenCode 1 reads as another name.
-- **In OpenCode 2 they could start another agent, which could run commands.** The map switched off only the tools it named. The block now denies every tool first and then allows `read` and `grep`, so a tool that a later version adds is off too. Settings in a project's `opencode.json` that allow everything, for all agents or for these two by name, do not change that; OpenCode 1 needs a second deny-all entry, `"**"`, for it. The README names the one rule that still does.
-- **In OpenCode 1, `@.env` in a requirements document sent that file to the model.** OpenCode 1 attaches the file that an `@path` in an agent's prompt names, without asking and whatever the agent's permissions say. `/stridify` and `/ideate` now print the text for the agents with every `@` in backquotes, also in the goal name of `--goal`, which prevents it.
-- **In OpenCode 1 the agents could read OpenCode's saved tool output**, which can hold what an earlier command printed. The block now refuses its normal folder.
-- **`/stridify` refuses a batch that holds a secret from an `.env` file word for word.** `lib/validate_batch.py` has a new check, `secret_in_batch`, for the values of keys, tokens and passwords of at least 12 characters without a space, and names the key and file but not the value. It skips folders of installed packages, such as `node_modules` and `vendor`.
-- **Search can still return a line from a secret file.** OpenCode has no rule that prevents it. The README's new section "What the agents can and cannot do" says what that means for you, and the reviewer's text now tells it, as the decomposer's did, never to read or search such files.
-- The smoke tests check their fixture in an empty project, so they do not open the `.env` files of the folder they are started in, and they now pass from any folder.
-- New suite `lib/test-agents.sh` checks each agent file's block and fails on 26 broken copies. The host test starts both agents in OpenCode 1.19.6 and 2.6.7, checks which tools they are offered and that no made-up secret reaches them, and has them try to get past their limits.
+- It says what the commands need on your machine, that Windows needs Git Bash or WSL, where to run the installer, and how to update.
+- The steps for a manual install put the guidance in `AGENTS.md` between the installer's markers, so that a later run of the installer does not add it a second time. They clone into a new temporary folder, not a fixed one that can hold older files.
+- You can paste its code blocks into zsh. A comment with an apostrophe made zsh wait for the closing one and skip the commands after it.
 
 ### Added — a test inside the real OpenCode programs (W3396)
 
-- **`bun test/host/run.ts` installs the bundle and works its commands in OpenCode 1.19.6 and 2.6.7.** The quick suites run the helpers and bash blocks by themselves, so they passed while `/stridify` failed at once in a person's OpenCode. This run checks that OpenCode lists both commands, both agents and the skill after a project and a global install, and works `/stridify` (whole, `--goal`, `--batch`) and `/ideate` (new, `--continue`) in bash and zsh, plus a refused, a failed, an unreachable and a declined upload.
-- It uses a scripted model and a stand-in Stride API on `127.0.0.1`, a temporary home and a made-up token, and removes everything it made. It stops at its start, with the reason, when OpenCode settings above the temporary folder or a proxy could change the result. It downloads the two pinned releases, or takes them from the folder that `OPENCODE_RELEASES_DIR` names. The README's new Testing section describes it. It is not part of the quick suites.
-
-### Fixed — `/stridify` and `/ideate` work when the shell is zsh (D559)
-
-OpenCode runs commands in the person's own shell, which is zsh on a Mac.
-
-- **`/stridify` failed at once, and `/ideate --continue` at its slug step.** `lib/filename.sh` and `lib/draft.sh` named a variable `path`, which zsh ties to `PATH`, so the next `basename`, `sed` or `git` was not found. A new `/ideate` committed its document but could not clear its autosaved draft, so the finished draft was offered again. The variables are renamed.
-- **With two unfinished drafts for a topic, zsh offered the older one.** `sti_draft_find` compared names with an operator zsh's `[` does not have. It now uses `[[ ]]`, and a scratch folder with no matching draft no longer stops a zsh caller.
-- **A person's zsh functions and hooks no longer change a step, nor do aliases on `git`, `grep`, `sed` or `cd`, or on anything the helpers run.** A `git` wrapper could stop `/ideate` with no message, `alias rm=trash` kept a finished draft, a directory-change hook that prints could end up in `SOURCE_SPEC`, and `alias grep=rg` made `--goal` report no seams. Every command block now drops them for its own call, and does nothing extra in bash.
-- **Messages show a backslash in a path or a `--goal` value as typed.** The helpers and command blocks print values with `printf`, because zsh's `echo` expands backslashes.
-- **`sti_draft_save` can save again over the same draft when the shell has `noclobber` on**, in bash too.
-- **The suites that source a helper or run a command block now run in zsh as well as bash**, once with no start-up file and once with a busy one (new `lib/both_shells.sh`). Without zsh they print `SKIP` and say so in their last line. `lib/test-command-templates.sh` also refuses a helper or block that assigns a name zsh treats specially or uses a bash-only feature it knows, and runs the blocks of a successful `/stridify` in order, with and without `--goal`, to a created goal.
+- **`bun test/host/run.ts` installs the bundle and works its commands in OpenCode 1.19.6 and 2.6.7**, with a scripted model and a stand-in for the Stride API on your own machine. The README's new section "Testing" says what it covers and what it does not.
+- The quick suites that run a helper or a command's bash block now do so in zsh too. New ones check the limits of both agents, and the changelog and README of a release. A PowerShell suite that an error ends early now fails.
 
 ## [0.5.0] - 2026-10-01
 

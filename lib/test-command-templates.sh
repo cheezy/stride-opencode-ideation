@@ -21,7 +21,8 @@
 #      names, how a background answer, a failed call and a stopped agent are
 #      handled, and the warning about shell marks. Planted copies prove that
 #      each rule fires.
-#   5. Checks the resolver: project install before global, global alone, a
+#   5. Checks the resolver: project install before global, global alone, in
+#      $XDG_CONFIG_HOME and in ~/.config, a
 #      stride-opencode-ideation checkout, and a refusal (that sources nothing)
 #      for a user's project that merely has its own lib/filename.sh.
 #
@@ -90,7 +91,7 @@ VAR_SET = re.compile(r'(?:^|[\s;(])([A-Z_][A-Z0-9_]*)=')
 READ_VARS = re.compile(r'\bread\s+(?:-r\s+)?([A-Z_][A-Z0-9_ ]*)')
 STI_CALL = re.compile(r'\b(sti_[a-z_]+)\b')
 SOURCE = re.compile(r'^\s*\.\s+"\$STI_LIB/([a-z_]+\.sh)"')
-ALWAYS_SET = {'HOME', 'ZSH_VERSION', 'STI_ROOT', 'STI_LIB'}
+ALWAYS_SET = {'HOME', 'XDG_CONFIG_HOME', 'ZSH_VERSION', 'STI_ROOT', 'STI_LIB'}
 # OpenCode's @-reference pattern for command templates (1.16): an @ that does
 # not follow a word character or a backtick. A match naming an agent becomes
 # an agent call at expansion time, before any step runs. OpenCode 1 also attaches
@@ -262,6 +263,26 @@ def lint(path):
     return out
 
 
+def lookup(body):
+    '''The lines of a block that find the helpers, or nothing.'''
+    if RESOLVER_FIRST not in body:
+        return []
+    found = body[body.index(RESOLVER_FIRST):]
+    end = next((k for k, l in enumerate(found) if l.startswith('else echo ')), len(found) - 1)
+    return found[:end + 1]
+
+
+def lint_lookups(paths):
+    first, out = None, []
+    for p in paths:
+        for start, body in blocks(open(p, encoding='utf-8').read()):
+            text = lookup(body)
+            first = first or text
+            if text and text != first:
+                out.append(f'{p}:{start}: looks for the helpers in another way than the first block')
+    return out
+
+
 if sys.argv[1:] == ['--special-names']:
     print('\n'.join(sorted(ZSH_SPECIAL)))
     sys.exit(0)
@@ -271,6 +292,7 @@ for p in sys.argv[1:]:
         violations += lint_zsh(p, enumerate(open(p, encoding='utf-8').read().split('\n'), 1))
     else:
         violations += lint(p)
+violations += lint_lookups([p for p in sys.argv[1:] if not p.endswith('.sh')])
 print('\n'.join(violations))
 sys.exit(1 if violations else 0)
 PY
@@ -289,6 +311,8 @@ lint_catches() { # lint_catches <label> <needle> <file>
 printf 'Lint of the real command files\n'
 lint_ok "lint: commands/ideate.md is clean" "$BUNDLE/commands/ideate.md"
 lint_ok "lint: commands/stridify.md is clean" "$BUNDLE/commands/stridify.md"
+if grep -qxF -- "    python3 '<STI_LIB>/validate_batch.py' \"<BATCH_TARGET_PATH>\"" "$BUNDLE/commands/stridify.md" && [ "$(grep -c 'python3 .*<STI_LIB>' "$BUNDLE/commands/stridify.md")" = "1" ]; then ok "lint: the saved recovery command quotes the helpers' folder"; else no "lint: the saved recovery command quotes the helpers' folder"; fi
+lint_ok "lint: every block of both commands looks for the helpers with the same text" "$BUNDLE/commands/ideate.md" "$BUNDLE/commands/stridify.md"
 
 # The helpers a command block sources, read from the blocks themselves.
 SOURCED_HELPERS="$(sed -n 's|^ *\. "$STI_LIB/\([a-z_]*\.sh\)".*|\1|p' "$BUNDLE/commands/ideate.md" "$BUNDLE/commands/stridify.md" | sort -u)"
@@ -299,7 +323,7 @@ for helper in $SOURCED_HELPERS; do
 done
 
 printf '\nThe lint catches planted defects\n'
-RESOLVER_TEXT="$(sed -n '/^# Find the helpers:/,/^else echo/p' "$BUNDLE/commands/ideate.md" | head -n 6)"
+RESOLVER_TEXT="$(sed -n '/^# Find the helpers:/,/^else echo/p' "$BUNDLE/commands/ideate.md" | head -n 7)"
 plant() { # plant <name> <block body> — a command file with the rule and one block
   { printf '%s\n\n' '**Every bash call is a fresh shell.**'; printf '```bash\n%s\n```\n' "$2"; } > "$TMP/$1.md"
 }
@@ -333,6 +357,11 @@ plant noresolver "# Carried forward: none
 . \"\$STI_LIB/filename.sh\" || exit 1
 sti_slugify x"
 lint_catches "lint: catches a block with no resolver" "has no resolver" "$TMP/noresolver.md"
+{ printf '%s\n\n' '**Every bash call is a fresh shell.**'
+  printf '```bash\n%s\n%s\n```\n' '# Carried forward: none' "$RESOLVER_TEXT"
+  printf '```bash\n%s\n%s\n```\n' '# Carried forward: none' "$(printf '%s\n' "$RESOLVER_TEXT" | sed '/XDG_CONFIG_HOME:-/d')"
+} > "$TMP/twolookups.md"
+lint_catches "lint: catches a block that looks for the helpers in another way" "in another way than the first block" "$TMP/twolookups.md"
 plant uncarried "# Carried forward: none
 echo \"\$TARGET_PATH\""
 lint_catches "lint: catches a value read but never carried forward" "reads TARGET_PATH" "$TMP/uncarried.md"
@@ -679,7 +708,8 @@ printf -- '- **API URL:** `https://stride.example`\n- **API Token:** `stride_dev
 # run_frag <fragment> [NAME=value ...] — runs one fragment in a brand-new
 # shell with nounset on (fragment_command in lib/both_shells.sh picks bash or
 # zsh) from $RUN_DIR (default: the project), with the carried values
-# prepended as single-quoted assignments. Leaves $OUT, $ERR,
+# prepended as single-quoted assignments. $RUN_XDG, when set, is the shell's
+# XDG_CONFIG_HOME; otherwise it has none. Leaves $OUT, $ERR,
 # $RC, and CARRY_<NAME> for each "carry: NAME=value" line printed.
 run_frag() {
   local frag="$TMP/frags/$1" stale; shift
@@ -695,6 +725,7 @@ run_frag() {
   done
   cat "$frag" >> "$script"
   fragment_command "$script"
+  if [ -n "${RUN_XDG+set}" ]; then FRAG_CMD=(env "XDG_CONFIG_HOME=$RUN_XDG" "${FRAG_CMD[@]}"); fi
   OUT="$(cd "${RUN_DIR:-$PROJ}" && env -i PATH="$TMP/bin:$PATH" HOME="${RUN_HOME:-$FAKEHOME}" \
     STRIDE_AUTH_FILE="$TMP/auth.md" "${FRAG_CMD[@]}" 2> "$TMP/err")"
   RC=$?
@@ -1089,9 +1120,35 @@ git -C "$OTHER" init -q
 printf 'touch "%s/SOURCED"\n' "$OTHER" > "$OTHER/lib/filename.sh"
 RUN_DIR="$OTHER" RUN_HOME="$GLOBAL_HOME" run_frag ideate-step3-1.sh "CONTINUE_PATH=" "TOPIC=Global one"
 expect_eq "resolver: falls back to the global install" "${CARRY_SLUG:-}" "global-one"
+
+# With XDG_CONFIG_HOME, where OpenCode and the installer then keep the global
+# install. finds_in <what> <folder> — runs a block that says where it looked.
+XDG_DIR="$TMP/xdg [own] config"
+mkdir -p "$XDG_DIR/opencode/stride-ideation"
+cp -R "$BUNDLE/lib" "$XDG_DIR/opencode/stride-ideation/lib"
+XDG_LIB="$(cd "$XDG_DIR/opencode/stride-ideation/lib" && pwd -P)"
+HOME_LIB="$(cd "$GLOBAL_HOME/.config/opencode/stride-ideation/lib" && pwd -P)"
+finds_in() {
+  run_frag stridify-step7.5-1.sh "REQUIREMENTS_PATH=$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-requirements.md" "SOURCE_TS=2026-05-12T120000" "SLUG_FOR_PATH=x"
+  expect_eq "resolver: $1" "$RC ${CARRY_STI_LIB:-}" "0 $2"
+}
+RUN_DIR="$OTHER" RUN_XDG="$XDG_DIR" finds_in "finds a global install in XDG_CONFIG_HOME" "$XDG_LIB"
+RUN_DIR="$OTHER" RUN_HOME="$GLOBAL_HOME" RUN_XDG="$XDG_DIR" finds_in "XDG_CONFIG_HOME comes before ~/.config" "$XDG_LIB"
+RUN_HOME="$GLOBAL_HOME" RUN_XDG="$XDG_DIR" finds_in "the project install comes before both global ones" "$(cd "$PROJ/.opencode/stride-ideation/lib" && pwd -P)"
+RUN_DIR="$OTHER" RUN_HOME="$GLOBAL_HOME" finds_in "finds ~/.config with XDG_CONFIG_HOME unset, in a shell that stops on unset variables" "$HOME_LIB"
+RUN_DIR="$OTHER" RUN_HOME="$GLOBAL_HOME" RUN_XDG="" finds_in "an empty XDG_CONFIG_HOME counts as unset" "$HOME_LIB"
+RUN_DIR="$OTHER" RUN_HOME="$GLOBAL_HOME" RUN_XDG="$TMP/no such config" finds_in "finds ~/.config when XDG_CONFIG_HOME holds no install" "$HOME_LIB"
+mkdir -p "$OTHER/settings/opencode/stride-ideation/lib"
+cp "$OTHER/lib/filename.sh" "$OTHER/settings/opencode/stride-ideation/lib/filename.sh"
+SHARE='\\server\share'
+mkdir -p "$OTHER/$SHARE/opencode/stride-ideation"
+cp -R "$BUNDLE/lib" "$OTHER/$SHARE/opencode/stride-ideation/lib"
+RUN_DIR="$OTHER" RUN_HOME="$GLOBAL_HOME" RUN_XDG="$SHARE" finds_in "a network share counts as absolute" "$(cd "$OTHER/$SHARE/opencode/stride-ideation/lib" && pwd -P)"
+RUN_DIR="$OTHER" RUN_HOME="$GLOBAL_HOME" RUN_XDG="settings" finds_in "a relative XDG_CONFIG_HOME is ignored" "$HOME_LIB"
 RUN_DIR="$OTHER" run_frag ideate-step3-1.sh "CONTINUE_PATH=" "TOPIC=x"
 expect_rc "resolver: no install anywhere stops the fragment" 1
 expect_has "resolver: says the helpers cannot be found" "$ERR" "cannot find the stride-ideation helpers"
+expect_has "resolver: names the folder of XDG_CONFIG_HOME among the places" "$ERR" 'under XDG_CONFIG_HOME or ~/.config'
 if [ ! -e "$OTHER/SOURCED" ]; then ok "resolver: never sources a user project's own lib/filename.sh"; else no "resolver: sourced the user's lib/filename.sh"; fi
 
 RUN_DIR="$BUNDLE" run_frag ideate-step3-1.sh "CONTINUE_PATH=" "TOPIC=From the checkout"

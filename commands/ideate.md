@@ -41,7 +41,7 @@ OpenCode puts the arguments into this command's text and then runs every shell m
 
 **Every bash call is a fresh shell.** OpenCode's `bash` tool (`shell` in OpenCode 2) starts a new process for each call, so variables, sourced functions and the result of an earlier fragment do not survive into the next call. Each fragment below is self-contained: it finds and sources the helper it needs itself and starts from the values you hand it. Run each fragment as one `bash` call and check its result before going on.
 
-- **Helper paths.** A fragment that needs a helper finds the installed `lib/` itself, in this order: the project install (`.opencode/stride-ideation/lib` at the git toplevel), the global install (`~/.config/opencode/stride-ideation/lib`), and — only when the project *is* a `stride-opencode-ideation` checkout, with the same marker files the installer checks (`commands/stridify.md`, `commands/ideate.md`, `install.sh`, `AGENTS.md`, `skills/`) — that checkout's `lib/`. A project install is trusted ahead of the global one, the same way OpenCode trusts a project's own `.opencode/` commands: in a repository you do not trust, check its `.opencode/` before running these commands there. It never takes a helper path from an argument, a carried value or an environment variable. If a fragment stops with `cannot find the stride-ideation helpers`, stop the session and tell the user to run the installer; never guess a path.
+- **Helper paths.** A fragment that needs a helper finds the installed `lib/` itself, in this order: the project install (`.opencode/stride-ideation/lib` at the git toplevel), the global install (`$XDG_CONFIG_HOME/opencode/stride-ideation/lib` when that variable holds an absolute path, then `~/.config/opencode/stride-ideation/lib`), and — only when the project *is* a `stride-opencode-ideation` checkout, with the same marker files the installer checks (`commands/stridify.md`, `commands/ideate.md`, `install.sh`, `AGENTS.md`, `skills/`) — that checkout's `lib/`. A project install is trusted ahead of the global one, the same way OpenCode trusts a project's own `.opencode/` commands: in a repository you do not trust, check its `.opencode/` before running these commands there. It never takes a helper path from an argument or a carried value, nor from an environment variable other than `XDG_CONFIG_HOME` and `HOME`, which say where OpenCode's own global folder is. If a fragment stops with `cannot find the stride-ideation helpers`, stop the session and tell the user to run the installer; never guess a path.
 - **Carry values forward as literals.** A fragment's first comment line, `# Carried forward: ...`, names the values it needs from earlier steps. Prepend one single-quoted assignment per name to the same `bash` call, e.g. `SLUG='dark-mode-toggle'`. Write a single quote inside a value as `'\''` (so `Bob's idea` becomes `TOPIC='Bob'\''s idea'`), write an empty value as `NAME=''`, and never paste a value unquoted. The fragment checks each one and stops with `... was not carried forward` if you missed one; fix the prefix and re-run that step.
 - **Values a fragment produces** are printed as `carry: NAME=value` lines. Carry them into later steps exactly as printed.
 - **Windows: run these fragments in Git Bash.** Every fragment in this file works in bash and in zsh, and none is PowerShell. On Windows, run OpenCode with Git Bash (or WSL) as its shell so the `bash` tool can run them; that is a requirement, not a preference. The `lib/*.ps1` twins (`filename.ps1`, `draft.ps1` — the `Sti-*` cmdlets) mirror the bash helpers one-to-one for scripts and tests, but the steps here are written, linted and tested for bash and zsh only.
@@ -109,9 +109,10 @@ The fragment sources `lib/filename.sh` (it ships with the extension) and resolve
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
 STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif case "${XDG_CONFIG_HOME:-}" in /*|[A-Za-z]:[/\\]*|\\\\*) [ -f "$XDG_CONFIG_HOME/opencode/stride-ideation/lib/filename.sh" ] ;; *) false ;; esac; then STI_LIB="$XDG_CONFIG_HOME/opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
-else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, opencode/stride-ideation/lib under XDG_CONFIG_HOME or ~/.config, or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
 . "$STI_LIB/filename.sh" || exit 1
 
 if [ -n "$CONTINUE_PATH" ]; then
@@ -141,9 +142,10 @@ The fragment calls `sti_unique_path docs/ideation <SESSION_TS> <SLUG> requiremen
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
 STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif case "${XDG_CONFIG_HOME:-}" in /*|[A-Za-z]:[/\\]*|\\\\*) [ -f "$XDG_CONFIG_HOME/opencode/stride-ideation/lib/filename.sh" ] ;; *) false ;; esac; then STI_LIB="$XDG_CONFIG_HOME/opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
-else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, opencode/stride-ideation/lib under XDG_CONFIG_HOME or ~/.config, or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
 . "$STI_LIB/filename.sh" || exit 1
 
 TARGET_PATH="$(sti_unique_path docs/ideation "$SESSION_TS" "$SLUG" requirements md)" || exit 1
@@ -184,9 +186,10 @@ The fragment sources the draft helper and looks for an existing draft keyed by `
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
 STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif case "${XDG_CONFIG_HOME:-}" in /*|[A-Za-z]:[/\\]*|\\\\*) [ -f "$XDG_CONFIG_HOME/opencode/stride-ideation/lib/filename.sh" ] ;; *) false ;; esac; then STI_LIB="$XDG_CONFIG_HOME/opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
-else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, opencode/stride-ideation/lib under XDG_CONFIG_HOME or ~/.config, or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
 . "$STI_LIB/draft.sh" || exit 1
 
 EXISTING_DRAFT="$(sti_draft_find .stride "$SLUG" 2>/dev/null || true)"
@@ -208,9 +211,10 @@ printf 'carry: FRESH_DRAFT_PATH=%s\n' "$FRESH_DRAFT_PATH"
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
 STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif case "${XDG_CONFIG_HOME:-}" in /*|[A-Za-z]:[/\\]*|\\\\*) [ -f "$XDG_CONFIG_HOME/opencode/stride-ideation/lib/filename.sh" ] ;; *) false ;; esac; then STI_LIB="$XDG_CONFIG_HOME/opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
-else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, opencode/stride-ideation/lib under XDG_CONFIG_HOME or ~/.config, or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
 . "$STI_LIB/draft.sh" || exit 1
 
 sti_draft_clear "$EXISTING_DRAFT" || exit 1
@@ -342,9 +346,10 @@ Re-run `sti_unique_path` with the same arguments as Step 4 and confirm the retur
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
 STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif case "${XDG_CONFIG_HOME:-}" in /*|[A-Za-z]:[/\\]*|\\\\*) [ -f "$XDG_CONFIG_HOME/opencode/stride-ideation/lib/filename.sh" ] ;; *) false ;; esac; then STI_LIB="$XDG_CONFIG_HOME/opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
-else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, opencode/stride-ideation/lib under XDG_CONFIG_HOME or ~/.config, or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
 . "$STI_LIB/filename.sh" || exit 1
 
 RECHECKED_PATH="$(sti_unique_path docs/ideation "$SESSION_TS" "$SLUG" requirements md)" || exit 1
@@ -370,9 +375,10 @@ Use the `write` tool to write `DRAFT_DOC` to the resolved target path. The direc
 # Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.
 STI_ROOT="$(\git rev-parse --show-toplevel 2>/dev/null || pwd)"
 if [ -f "$STI_ROOT/.opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/.opencode/stride-ideation/lib"
+elif case "${XDG_CONFIG_HOME:-}" in /*|[A-Za-z]:[/\\]*|\\\\*) [ -f "$XDG_CONFIG_HOME/opencode/stride-ideation/lib/filename.sh" ] ;; *) false ;; esac; then STI_LIB="$XDG_CONFIG_HOME/opencode/stride-ideation/lib"
 elif [ -f "${HOME:-}/.config/opencode/stride-ideation/lib/filename.sh" ]; then STI_LIB="$HOME/.config/opencode/stride-ideation/lib"
 elif [ -f "$STI_ROOT/commands/stridify.md" ] && [ -f "$STI_ROOT/commands/ideate.md" ] && [ -f "$STI_ROOT/install.sh" ] && [ -f "$STI_ROOT/AGENTS.md" ] && [ -d "$STI_ROOT/skills" ] && [ -f "$STI_ROOT/lib/filename.sh" ]; then STI_LIB="$STI_ROOT/lib"
-else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
+else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, opencode/stride-ideation/lib under XDG_CONFIG_HOME or ~/.config, or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
 . "$STI_LIB/draft.sh" || exit 1
 
 # A carried value that names a directory would let git add sweep in every

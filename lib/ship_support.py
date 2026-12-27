@@ -130,6 +130,8 @@ def render(path: str) -> None:
 
 
 def strip(src: str, dst: str) -> None:
+    # An import would leave a __pycache__ in the installed lib/, for git to add.
+    sys.dont_write_bytecode = True
     from strip_audit_fields import api_payload
     try:
         with open(src, "r", encoding="utf-8") as fp:

@@ -8,11 +8,11 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { bashBlocks, Command, commandCases, dispatchProblems, errorIn, secretProblems, toolProblems } from "./cases";
+import { bashBlocks, Command, commandCases, globalCases, dispatchProblems, errorIn, secretProblems, toolProblems } from "./cases";
 import { addressIn } from "./drive";
 import { agentMark, startModelServer, toolCall, type Action, type AgentPlay, type ModelServer, type Playing, type Script } from "./model-server";
 import { allChecks, allPassed, CHECKS, main, type Options } from "./run";
-import { childEnv, findRelease, freePort, hostConfig, makeFolders, pathIn, pinnedRelease, RELEASES, removeIfNew, startOutsideRecorder, unfit, type Host, type Release } from "./setup";
+import { childEnv, findRelease, freePort, hostConfig, makeFolders, pathIn, pinnedRelease, RELEASES, removeIfNew, startOutsideRecorder, unfit, writeConfig, type Host, type Release } from "./setup";
 import { startStrideServer } from "./stride-server";
 
 setDefaultTimeout(30_000);
@@ -553,7 +553,7 @@ describe("a run", () => {
     expect(output).not.toContain("did not start");
     for (const host of HOSTS) {
       expect(output).toContain(`FAIL  ${CHECKS.lists(host, { install: "project" })}\n        OpenCode does not list the command ideate`);
-      for (const tested of commandCases(host, "bash")) {
+      for (const tested of [...commandCases(host, "bash"), ...globalCases("bash")]) {
         expect(output).toContain(`FAIL  ${CHECKS.works(host, { shell: "bash" }, tested)}\n        the case did not finish within its time limit`);
       }
     }
@@ -740,6 +740,16 @@ describe("isolation", () => {
     } finally {
       names.forEach((name, i) => (saved[i] === undefined ? delete process.env[name] : (process.env[name] = saved[i])));
     }
+  });
+
+  test("a server's XDG_CONFIG_HOME is ~/.config unless it is given another, and its configuration is written there", () => {
+    const usual = makeFolders(join(files, "usual"));
+    const other = makeFolders(join(files, "other"), "my config");
+    expect(childEnv(usual, "http://127.0.0.1:9", "/bin/sh").XDG_CONFIG_HOME).toBe(join(usual.home, ".config"));
+    expect(childEnv(other, "http://127.0.0.1:9", "/bin/sh").XDG_CONFIG_HOME).toBe(join(files, "other/my config"));
+    writeConfig("V1", other, { share: "disabled" });
+    expect(JSON.parse(readFileSync(join(files, "other/my config/opencode/opencode.json"), "utf8"))).toEqual({ share: "disabled" });
+    expect(existsSync(join(other.home, ".config"))).toBe(false);
   });
 
   test("a call to the outside is refused and noted, and a local one is not", async () => {

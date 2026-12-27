@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Tests for install.sh — source detection (local checkout vs. piped stdin vs.
 # a user's project that merely looks like a bundle), the bundle-owned
-# stride-ideation/ helper layout, legacy-file handling, global mode, and the
-# AGENTS.md managed block. A PowerShell mirror lives at lib/test-install.ps1.
+# stride-ideation/ helper layout and what it leaves out, older installs, global
+# mode with and without XDG_CONFIG_HOME, and the AGENTS.md managed block. A PowerShell mirror lives at lib/test-install.ps1.
 #
 # No network: `git` is replaced by a PATH-prepended fake that counts its
 # calls and "clones" by copying this checkout's bundle files into the target.
-# Global mode runs with HOME pointed at a scratch directory.
+# HOME is always a scratch directory, and XDG_CONFIG_HOME is unset unless a
+# case names one in RUN_XDG, so nothing is written to the real folders.
 #
 # Run:
 #   ./lib/test-install.sh
@@ -63,18 +64,21 @@ chmod +x "$TMP/bin/git"
 
 # run_install <case> <mode: local|piped> [args...] — runs install.sh in
 # $TMP/<case>/project with the fake git. Leaves $P (project), $H (home),
-# $C/out, $C/err, $C/rc and $C/git.log.
+# $C/out, $C/err, $C/rc and $C/git.log. $RUN_XDG, when set (also to an empty
+# value), is the installer's XDG_CONFIG_HOME.
 run_install() {
   local name="$1" how="$2"; shift 2
+  local xdg=(env -u XDG_CONFIG_HOME)
+  if [ -n "${RUN_XDG+set}" ]; then xdg=(env "XDG_CONFIG_HOME=$RUN_XDG"); fi
   C="$TMP/$name"; P="$C/project"; H="$C/home"
   mkdir -p "$P" "$H"
   : > "$C/git.log"
   if [ "$how" = "piped" ]; then
     (cd "$P" && PATH="$TMP/bin:$PATH" HOME="$H" FAKE_GIT_LOG="$C/git.log" \
-      FAKE_GIT_SRC="${FAKE_SRC:-$BUNDLE}" bash -s -- "$@" < "$INSTALL" > "$C/out" 2> "$C/err")
+      FAKE_GIT_SRC="${FAKE_SRC:-$BUNDLE}" "${xdg[@]}" bash -s -- "$@" < "$INSTALL" > "$C/out" 2> "$C/err")
   else
     (cd "$P" && PATH="$TMP/bin:$PATH" HOME="$H" FAKE_GIT_LOG="$C/git.log" \
-      FAKE_GIT_SRC="${FAKE_SRC:-$BUNDLE}" bash "$INSTALL" "$@" > "$C/out" 2> "$C/err")
+      FAKE_GIT_SRC="${FAKE_SRC:-$BUNDLE}" "${xdg[@]}" bash "$INSTALL" "$@" > "$C/out" 2> "$C/err")
   fi
   echo "$?" > "$C/rc"
 }
@@ -140,7 +144,7 @@ check "local: fixtures stay a sibling of lib (../fixtures resolves)" \
 check "local: AGENTS.md is created starting with the managed block" \
   [ "$(first_line_of "$P/AGENTS.md" "$BEGIN_MARKER")" = "1" ]
 check "local: the summary names the helper directory" grep -qF '.opencode/stride-ideation/lib/' "$C/out"
-check "local: no legacy notice on a fresh install" [ -z "$(grep -F 'Note: an older install' "$C/out")" ]
+check "local: no notice on a fresh install" [ -z "$(grep -F 'Note:' "$C/out")" ]
 
 # --- 3. re-install is idempotent and preserves user content ---------------------
 
@@ -185,6 +189,8 @@ check "global: fixtures under \$HOME/.config/opencode/stride-ideation/fixtures" 
 check "global: AGENTS.md at the config root" grep -qxF "$BEGIN_MARKER" "$G/AGENTS.md"
 check "global: no .opencode/ in the current project" [ ! -e "$P/.opencode" ]
 check "global: no AGENTS.md in the current project" [ ! -e "$P/AGENTS.md" ]
+check "global: prints the folder before and after" [ "$(grep -cxF -e "Installing Stride Ideation for OpenCode into $G/ (global)..." -e "Installed into $G:" "$C/out")" = "2" ]
+check "global: no notice on a fresh install" [ -z "$(grep -F 'Note:' "$C/out")" ]
 
 # --- 6. an orphaned BEGIN marker appends, never truncates -----------------------
 
@@ -208,6 +214,133 @@ rc_is "not-bundle: exits 1" 1
 check "not-bundle: says nothing was installed" grep -qF 'nothing was installed' "$C/err"
 check "not-bundle: no .opencode directory is created" [ ! -e "$P/.opencode" ]
 check "not-bundle: no AGENTS.md is written" [ ! -e "$P/AGENTS.md" ]
+
+# --- 8. global mode with XDG_CONFIG_HOME -----------------------------------------
+
+printf '\nGlobal install with XDG_CONFIG_HOME set\n'
+files_in() { (cd "$1" && find . -type f | sort); }
+files_in "$G" > "$TMP/global files"
+
+# A folder that does not exist yet, with a space and a [ in its name.
+X="$TMP/xdg/my [own] settings/deep"
+RUN_XDG="$X" run_install xdg local --global
+rc_is "xdg: exits 0" 0
+check "xdg: every file is in the opencode folder below it" [ "$(files_in "$X/opencode")" = "$(cat "$TMP/global files")" ]
+check "xdg: that is more than nothing" [ "$(grep -c . "$TMP/global files")" -gt 15 ]
+check "xdg: nothing is written under the home folder" [ -z "$(ls -A "$H")" ]
+check "xdg: nothing is written in the current project" [ -z "$(ls -A "$P")" ]
+check "xdg: prints the folder before and after" [ "$(grep -cxF -e "Installing Stride Ideation for OpenCode into $X/opencode/ (global)..." -e "Installed into $X/opencode:" "$C/out")" = "2" ]
+check "xdg: no notice on a fresh install" [ -z "$(grep -F 'Note:' "$C/out")" ]
+
+# goes_home <case> <value> <notes> — with this XDG_CONFIG_HOME the install goes to ~/.config/opencode.
+goes_home() {
+  RUN_XDG="$2" run_install "$1" local --global
+  rc_is "$1: exits 0" 0
+  check "$1: every file is in ~/.config/opencode" [ "$(files_in "$H/.config/opencode" 2>/dev/null)" = "$(cat "$TMP/global files")" ]
+  check "$1: nothing is written in the current project" [ -z "$(ls -A "$P")" ]
+  check "$1: a note only when a value is ignored" [ "$(grep -cF 'Note: XDG_CONFIG_HOME does not hold an absolute path' "$C/out")" = "$3" ]
+  check "$1: prints the folder it used" grep -qxF "Installed into $H/.config/opencode:" "$C/out"
+}
+goes_home "xdg empty" "" 0
+goes_home "xdg relative" "settings" 1
+goes_home "xdg relative with a dot" "./settings" 1
+# With a real cygpath, in Git Bash, this would install into the real C:\settings.
+command -v cygpath >/dev/null 2>&1 || goes_home "xdg Windows path with no cygpath" 'C:\settings' 1
+
+RUN_XDG="$TMP/slash/" run_install "xdg slash" local --global
+check "xdg slash: a slash at its end is not doubled" grep -qxF "Installed into $TMP/slash/opencode:" "$C/out"
+
+# Git Bash hands on a Windows path, and has cygpath to turn it round.
+mkdir -p "$TMP/cygbin"
+printf '#!/bin/sh\n[ "$1 $2" = "-u C:%ssettings" ] && printf "%%s\\n" "%s"\n' '\\' "$TMP/from windows" > "$TMP/cygbin/cygpath"
+chmod +x "$TMP/cygbin/cygpath"
+PATH="$TMP/cygbin:$PATH" RUN_XDG='C:\settings' run_install "xdg cygpath" local --global
+check "xdg cygpath: a Windows path is used in Git Bash" [ -f "$TMP/from windows/opencode/commands/stridify.md" ]
+check "xdg cygpath: nothing is written under the home folder" [ -z "$(ls -A "$H")" ]
+
+printf '#!/bin/sh\n[ "$1 $2" = "-u %s%sserver%sshare" ] && printf "%%s\\n" "%s"\n' '\\' '\\' '\\' "$TMP/from a share" > "$TMP/cygbin/cygpath"
+PATH="$TMP/cygbin:$PATH" RUN_XDG='\\server\share' run_install "xdg share" local --global
+check "xdg cygpath: a network share is used in Git Bash" [ -f "$TMP/from a share/opencode/commands/stridify.md" ]
+
+RUN_XDG="$TMP/unused config" run_install "xdg project" local
+rc_is "project install with XDG_CONFIG_HOME: exits 0" 0
+check "project install with XDG_CONFIG_HOME: the same files as without it" diff -r "$TMP/local/project/.opencode" "$P/.opencode"
+check "project install with XDG_CONFIG_HOME: prints the same as without it" cmp -s "$TMP/local/out" "$C/out"
+check "project install with XDG_CONFIG_HOME: writes nothing there" [ ! -e "$TMP/unused config" ]
+check "project install with XDG_CONFIG_HOME: writes nothing under the home folder" [ -z "$(ls -A "$H")" ]
+
+# --- 9. an older global install in ~/.config/opencode ----------------------------
+
+printf '\nAn older global install in ~/.config/opencode after XDG_CONFIG_HOME is set\n'
+run_install older local --global
+printf 'mine\n' > "$H/.config/opencode/commands/mine.md"
+printf 'my own edit\n' >> "$H/.config/opencode/commands/ideate.md"
+cp -R "$H/.config/opencode" "$C/before"
+RUN_XDG="$TMP/older config" run_install older local --global
+rc_is "older global: exits 0" 0
+check "older global: not one of its files is changed or removed" diff -r "$C/before" "$H/.config/opencode"
+check "older global: the new install is complete" [ "$(files_in "$TMP/older config/opencode")" = "$(cat "$TMP/global files")" ]
+check "older global: one notice line is printed" [ "$(grep -c 'Note:' "$C/out")" = "1" ]
+NOTICE="$(grep 'Note: another global install' "$C/out")"
+for rel in commands/ideate.md commands/stridify.md agents/requirements-decomposer.md agents/requirements-reviewer.md skills/stride-ideation stride-ideation; do
+  check "older global: the notice names $rel" grep -qF "$H/.config/opencode/$rel" <<< "$NOTICE"
+done
+check "older global: the notice does not name the person's own command" [ "${NOTICE#*mine.md}" = "$NOTICE" ]
+RUN_XDG="$H/.config" run_install older local --global
+check "older global: no notice when XDG_CONFIG_HOME is ~/.config itself" [ -z "$(grep -F 'Note:' "$C/out")" ]
+
+mkdir -p "$TMP/linked/home" "$TMP/linked config"
+ln -s "$TMP/linked config" "$TMP/linked/home/.config"
+RUN_XDG="$TMP/linked config" run_install linked local --global
+rc_is "linked folder: exits 0" 0
+check "linked folder: no notice when ~/.config is a link to XDG_CONFIG_HOME" [ -z "$(grep -F 'Note:' "$C/out")" ]
+
+# --- 10. what is installed in stride-ideation/lib --------------------------------
+
+printf '\nThe installed helpers\n'
+# A source folder where the tests and the helpers have run.
+mkdir -p "$TMP/used source"
+cp -R "$BUNDLE/AGENTS.md" "$BUNDLE/commands" "$BUNDLE/skills" "$BUNDLE/agents" "$BUNDLE/lib" "$BUNDLE/fixtures" "$TMP/used source/"
+mkdir -p "$TMP/used source/lib/__pycache__"
+printf 'cache\n' > "$TMP/used source/lib/__pycache__/planted.pyc"
+FAKE_SRC="$TMP/used source" run_install helpers piped
+rc_is "helpers: exits 0" 0
+PKG="$P/.opencode/stride-ideation"
+left_out() { find "$1" -name 'test-*' -o -name both_shells.sh -o -name __pycache__; }
+check "helpers: the source holds what must stay behind" [ "$(left_out "$TMP/used source/lib" | wc -l)" -gt 30 ]
+check "helpers: no test suite and no __pycache__ is installed" [ -z "$(left_out "$PKG")" ]
+NAMED="$(grep -ohE '\$STI_LIB/[a-z_]+\.[a-z0-9]+' "$BUNDLE/commands/"*.md | sort -u)"
+check "helpers: the commands name several" [ "$(grep -c . <<< "$NAMED")" -ge 5 ]
+for helper in $NAMED; do
+  helper="${helper##*/}"
+  check "helpers: $helper, which the commands name, is installed" cmp -s "$BUNDLE/lib/$helper" "$PKG/lib/$helper"
+done
+SMOKE="$(cd "$P" && env -u PYTHONDONTWRITEBYTECODE bash "$PKG/lib/run_smoke_test.sh" 2>&1)"
+check "helpers: the smoke test runs from the install" [ "$?" = "0" ]
+check "helpers: and passes its tests there" grep -qE '^[1-9][0-9]* passed, 0 failed$' <<< "$SMOKE"
+env -u PYTHONDONTWRITEBYTECODE python3 "$PKG/lib/ship_support.py" strip "$PKG/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$C/payload.json"
+check "helpers: ship_support.py strip runs from the install" [ -s "$C/payload.json" ]
+check "helpers: running them leaves no __pycache__" [ -z "$(left_out "$PKG")" ]
+
+# --- 11. an update over an install that has the test files -----------------------
+
+printf '\nAn update over an install that has the test files\n'
+OLD_LIB="$TMP/oldtests/project/.opencode/stride-ideation/lib"
+mkdir -p "$OLD_LIB/__pycache__"
+for f in test-ship.sh test-draft.ps1 both_shells.sh __pycache__/ship.pyc filename.sh; do printf 'old %s\n' "$f" > "$OLD_LIB/$f"; done
+run_install oldtests local
+rc_is "old tests: exits 0" 0
+for f in test-ship.sh test-draft.ps1 both_shells.sh __pycache__/ship.pyc; do
+  check "old tests: $f is left alone" [ "$(cat "$OLD_LIB/$f")" = "old $f" ]
+done
+check "old tests: a helper is updated" cmp -s "$BUNDLE/lib/filename.sh" "$OLD_LIB/filename.sh"
+check "old tests: no other test file is added" [ "$(ls "$OLD_LIB" | grep -c '^test-')" = "2" ]
+check "old tests: one notice line is printed" [ "$(grep -c 'Note:' "$C/out")" = "1" ]
+NOTICE="$(grep "Note: an earlier install copied this bundle's own tests" "$C/out")"
+for f in test-ship.sh test-draft.ps1 both_shells.sh __pycache__; do
+  check "old tests: the notice names $f" grep -qF ".opencode/stride-ideation/lib/$f" <<< "$NOTICE"
+done
+check "old tests: the notice names no helper" [ "${NOTICE#*filename.sh}" = "$NOTICE" ]
 
 # --- summary -----------------------------------------------------------------
 

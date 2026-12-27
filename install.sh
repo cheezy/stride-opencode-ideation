@@ -6,7 +6,8 @@
 #
 # Or clone and run locally:
 #   ./install.sh           # project-local: .opencode/ in the current directory
-#   ./install.sh --global  # global:        ~/.config/opencode/
+#   ./install.sh --global  # global:        $XDG_CONFIG_HOME/opencode/ when that
+#                          # variable holds an absolute path, else ~/.config/opencode/
 #
 # There is NO plugin to install — ideation has no lifecycle hooks. This copies
 # the skills, commands and agents into the OpenCode discovery paths, the lib/
@@ -25,16 +26,30 @@ for arg in "$@"; do
       echo "Usage: install.sh [--global]"
       echo ""
       echo "  (default)   Install project-local to .opencode/ in the current directory"
-      echo "  --global    Install to ~/.config/opencode/ (available in all projects)"
+      echo "  --global    Install to \$XDG_CONFIG_HOME/opencode/ when that variable holds an"
+      echo "              absolute path, else to ~/.config/opencode/ (available in all projects)"
       exit 0
       ;;
   esac
 done
 
+IGNORED=""
 if [ "$MODE" = "global" ]; then
-  OC_DIR="$HOME/.config/opencode"
-  ROOT_DIR="$HOME/.config/opencode"
-  echo "Installing Stride Ideation for OpenCode into ~/.config/opencode/ (global)..."
+  # The folder OpenCode reads its global settings from. The XDG rule: an unset,
+  # empty or relative XDG_CONFIG_HOME means ~/.config. OpenCode itself uses a
+  # relative one as it is, so a note says so at the end. In Git Bash the
+  # variable may hold a Windows path; only there does cygpath exist.
+  CONFIG_HOME="${XDG_CONFIG_HOME:-}"
+  case "$CONFIG_HOME" in
+    [A-Za-z]:[/\\]*|\\\\*) if command -v cygpath >/dev/null 2>&1; then CONFIG_HOME="$(cygpath -u "$CONFIG_HOME")"; fi ;;
+  esac
+  case "$CONFIG_HOME" in
+    /*) ;;
+    *) IGNORED="$CONFIG_HOME"; CONFIG_HOME="$HOME/.config" ;;
+  esac
+  OC_DIR="${CONFIG_HOME%/}/opencode"
+  ROOT_DIR="$OC_DIR"
+  echo "Installing Stride Ideation for OpenCode into $OC_DIR/ (global)..."
 else
   OC_DIR=".opencode"
   ROOT_DIR="."
@@ -85,10 +100,23 @@ cp    "$SRC/agents/"*.md "$OC_DIR/agents/"
 # the commands have one stable path to call them by and the sibling Stride
 # OpenCode bundles, which share $OC_DIR/lib and $OC_DIR/fixtures, are never
 # touched. lib/ and fixtures/ stay siblings: lib/run_smoke_test.sh finds its
-# fixture through ../fixtures.
+# fixture through ../fixtures. The bundle's own test suites, the script only
+# they use and Python's cache stay behind: a project install is committed.
 PKG_DIR="$OC_DIR/stride-ideation"
 mkdir -p "$PKG_DIR/lib" "$PKG_DIR/fixtures"
-cp -a "$SRC/lib/."      "$PKG_DIR/lib/"
+# What an earlier install copied stays where it is; it is named once below.
+OLD_TESTS=""
+for f in "$PKG_DIR/lib/"*; do
+  case "$(basename "$f")" in
+    test-*|both_shells.sh|__pycache__) if [ -e "$f" ]; then OLD_TESTS="${OLD_TESTS:+$OLD_TESTS, }$f"; fi ;;
+  esac
+done
+for f in "$SRC/lib/"*; do
+  case "$(basename "$f")" in
+    test-*|both_shells.sh|__pycache__) ;;
+    *) cp -a "$f" "$PKG_DIR/lib/" ;;
+  esac
+done
 cp -a "$SRC/fixtures/." "$PKG_DIR/fixtures/"
 
 # Older installs copied the helpers flat into $OC_DIR/lib and $OC_DIR/fixtures.
@@ -99,6 +127,16 @@ for f in "$SRC/lib/"* "$SRC/fixtures/"*; do
   rel="$(basename "$(dirname "$f")")/$(basename "$f")"
   if [ -e "$OC_DIR/$rel" ]; then LEGACY="${LEGACY:+$LEGACY, }$OC_DIR/$rel"; fi
 done
+
+# With XDG_CONFIG_HOME set, OpenCode does not read ~/.config/opencode, where
+# older installers always wrote. Leave such an install alone and name it once.
+OLD_GLOBAL=""
+if [ "$MODE" = "global" ] && [ -n "${HOME:-}" ] && ! [ "$HOME/.config/opencode" -ef "$OC_DIR" ]; then
+  for rel in commands/ideate.md commands/stridify.md agents/requirements-decomposer.md \
+    agents/requirements-reviewer.md skills/stride-ideation stride-ideation; do
+    if [ -e "$HOME/.config/opencode/$rel" ]; then OLD_GLOBAL="${OLD_GLOBAL:+$OLD_GLOBAL, }$HOME/.config/opencode/$rel"; fi
+  done
+fi
 
 # AGENTS.md orients the main agent; it belongs at the project (or config) root.
 # Preserve any existing user-authored AGENTS.md by confining our content to an
@@ -178,6 +216,15 @@ echo "  Fixtures: $(ls "$PKG_DIR/fixtures/" 2>/dev/null | wc -l | tr -d ' ') fil
 echo "  AGENTS.md -> $ROOT_DIR/AGENTS.md ($AGENTS_STATUS)"
 echo ""
 echo "There is NO plugin to register in opencode.json — ideation has no hooks."
+if [ -n "$IGNORED" ]; then
+  echo "Note: XDG_CONFIG_HOME does not hold an absolute path, so this install is in ~/.config/opencode. OpenCode uses the value as it is and will not list this install; set the variable to an absolute path and install again, or unset it."
+fi
+if [ -n "$OLD_GLOBAL" ]; then
+  echo "Note: another global install of stride-ideation is in ~/.config/opencode, which OpenCode does not read while XDG_CONFIG_HOME is set (left in place; remove these if you do not need them): $OLD_GLOBAL"
+fi
+if [ -n "$OLD_TESTS" ]; then
+  echo "Note: an earlier install copied this bundle's own tests, which nothing uses (left in place; you can remove them): $OLD_TESTS"
+fi
 if [ -n "$LEGACY" ]; then
   echo "Note: an older install left these stride-ideation files in the shared lib/ and fixtures/ (no longer used, left in place; remove them if no other bundle needs them): $LEGACY"
 fi

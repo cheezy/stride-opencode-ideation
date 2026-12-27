@@ -7,13 +7,16 @@
     the lib/ helpers and fixtures into a bundle-owned stride-ideation/
     directory beside them, and AGENTS.md to the root. By default installs
     project-local into .opencode/ ; use -Global to install into
-    ~/.config/opencode/ ($HOME, falling back to USERPROFILE).
+    $XDG_CONFIG_HOME/opencode/ when that variable holds an absolute path,
+    else into ~/.config/opencode/ ($HOME, falling back to USERPROFILE).
 
     There is NO plugin to install — ideation has no lifecycle hooks, so there
     is no "plugin" entry to add to opencode.json.
 
 .PARAMETER Global
-    Install into ~/.config/opencode/ instead of .opencode/ .
+    Install into the global OpenCode folder instead of .opencode/ :
+    $XDG_CONFIG_HOME/opencode/ when that variable holds an absolute path,
+    else ~/.config/opencode/ .
 
 .PARAMETER Help
     Print usage information and exit.
@@ -26,7 +29,7 @@
 .EXAMPLE
     .\install.ps1 -Global
 
-    Installs into ~/.config/opencode/ .
+    Installs into the global OpenCode folder.
 #>
 
 [CmdletBinding()]
@@ -43,18 +46,34 @@ if ($Help) {
     Write-Host 'Usage: install.ps1 [-Global]'
     Write-Host ''
     Write-Host '  (default)   Install project-local into .opencode/'
-    Write-Host '  -Global     Install into ~/.config/opencode/'
+    Write-Host '  -Global     Install into $XDG_CONFIG_HOME/opencode/ when that variable holds an'
+    Write-Host '              absolute path, else into ~/.config/opencode/'
     return
 }
 
+$DefaultGlobal = $null
+$Ignored = $false
 if ($Global) {
+    # The folder OpenCode reads its global settings from. The XDG rule: an
+    # unset, empty or relative XDG_CONFIG_HOME means ~/.config. OpenCode itself
+    # uses a relative one as it is, so a note says so at the end. IsPathRooted
+    # also takes \folder and C:folder, which are relative on Windows.
+    $Absolute = '^/'
+    if ([System.Environment]::OSVersion.Platform -eq 'Win32NT') { $Absolute = '^([A-Za-z]:[\\/]|\\\\)' }
     # $HOME is set by PowerShell on every platform (on Windows it equals
     # USERPROFILE); USERPROFILE alone is null on macOS and Linux pwsh. Build the
     # path from separate segments so no '\' separator is baked in.
     $UserHome = $HOME
     if (-not $UserHome) { $UserHome = $env:USERPROFILE }
-    if (-not $UserHome) { throw 'install.ps1: cannot locate the home directory ($HOME and USERPROFILE are both empty).' }
-    $OcDir   = Join-Path (Join-Path $UserHome '.config') 'opencode'
+    if ($UserHome) { $DefaultGlobal = Join-Path (Join-Path $UserHome '.config') 'opencode' }
+    if ($env:XDG_CONFIG_HOME -match $Absolute) {
+        $OcDir = Join-Path $env:XDG_CONFIG_HOME 'opencode'
+    } elseif ($DefaultGlobal) {
+        $OcDir = $DefaultGlobal
+        $Ignored = [bool]$env:XDG_CONFIG_HOME
+    } else {
+        throw 'install.ps1: cannot locate the home directory ($HOME and USERPROFILE are both empty).'
+    }
     $RootDir = $OcDir
     Write-Host "Installing Stride Ideation for OpenCode into $OcDir (global)..."
 } else {
@@ -71,11 +90,11 @@ if ($Global) {
 function Test-IdeationBundle([string]$Dir) {
     if (-not $Dir) { return $false }
     # Nested Join-Path: the three-argument form requires PowerShell 6+.
-    return (Test-Path -PathType Leaf (Join-Path (Join-Path $Dir 'commands') 'stridify.md')) -and
-           (Test-Path -PathType Leaf (Join-Path (Join-Path $Dir 'commands') 'ideate.md')) -and
-           (Test-Path -PathType Leaf (Join-Path (Join-Path $Dir 'lib') 'filename.sh')) -and
-           (Test-Path -PathType Leaf (Join-Path $Dir 'AGENTS.md')) -and
-           (Test-Path -PathType Container (Join-Path $Dir 'skills'))
+    return (Test-Path -PathType Leaf -LiteralPath (Join-Path (Join-Path $Dir 'commands') 'stridify.md')) -and
+           (Test-Path -PathType Leaf -LiteralPath (Join-Path (Join-Path $Dir 'commands') 'ideate.md')) -and
+           (Test-Path -PathType Leaf -LiteralPath (Join-Path (Join-Path $Dir 'lib') 'filename.sh')) -and
+           (Test-Path -PathType Leaf -LiteralPath (Join-Path $Dir 'AGENTS.md')) -and
+           (Test-Path -PathType Container -LiteralPath (Join-Path $Dir 'skills'))
 }
 $ScriptDir = $null
 if ($PSCommandPath) { $ScriptDir = Split-Path -Parent $PSCommandPath }
@@ -101,6 +120,18 @@ if (Test-IdeationBundle $ScriptDir) {
 # siblings: lib/run_smoke_test.* finds its fixture through ../fixtures.
 $PkgDir = Join-Path $OcDir 'stride-ideation'
 $Legacy = @()
+$OldTests = @()
+$OldGlobal = @()
+# The bundle's own test suites, the script only they use and Python's cache are
+# not installed: a project install is committed.
+$NotInstalled = '^(test-.*|both_shells\.sh|__pycache__)$'
+
+# Copies one file or folder into $Dest. -LiteralPath, because the folder comes
+# from the environment and may hold a [ or a *. PowerShell 5.1 creates no
+# missing folder for a file, so the caller makes $Dest first.
+function Copy-Into([System.IO.FileSystemInfo]$Item, [string]$Dest) {
+    Copy-Item -LiteralPath $Item.FullName -Destination $Dest -Recurse -Force
+}
 
 try {
     foreach ($d in @('skills', 'commands', 'agents', 'lib', 'fixtures')) {
@@ -108,17 +139,37 @@ try {
             $dest = Join-Path $PkgDir $d
             # Older installs copied these flat into the shared directory. Leave
             # them exactly where they are; name them once below.
-            foreach ($f in (Get-ChildItem -Force (Join-Path $Src $d))) {
+            foreach ($f in (Get-ChildItem -Force -LiteralPath (Join-Path $Src $d))) {
                 $old = Join-Path (Join-Path $OcDir $d) $f.Name
-                if (Test-Path $old) { $Legacy += $old }
+                if (Test-Path -LiteralPath $old) { $Legacy += $old }
             }
         } else {
             $dest = Join-Path $OcDir $d
         }
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
-        # Nested Join-Path: the three-argument form requires PowerShell 6+;
-        # nesting keeps this runnable on stock Windows PowerShell 5.1.
-        Copy-Item (Join-Path (Join-Path $Src $d) '*') -Destination $dest -Recurse -Force
+        $items = @(Get-ChildItem -Force -LiteralPath (Join-Path $Src $d))
+        if ($d -eq 'lib') {
+            # What an earlier install copied stays; it is named once below.
+            $OldTests = @(Get-ChildItem -Force -LiteralPath $dest | Where-Object { $_.Name -cmatch $NotInstalled } | ForEach-Object { $_.FullName })
+            $items = @($items | Where-Object { $_.Name -cnotmatch $NotInstalled })
+        }
+        foreach ($item in $items) { Copy-Into $item $dest }
+    }
+    # With XDG_CONFIG_HOME set, OpenCode does not read ~/.config/opencode, where
+    # older installers always wrote. Leave such an install alone; name it once.
+    # A link may make both the same folder, which only a file in it can tell.
+    $Apart = $false
+    if ($DefaultGlobal -and (Test-Path -LiteralPath $DefaultGlobal)) {
+        $probe = '.stride-ideation-' + [System.Guid]::NewGuid().ToString('N')
+        [System.IO.File]::WriteAllText((Join-Path $OcDir $probe), '')
+        try { $Apart = -not (Test-Path -LiteralPath (Join-Path $DefaultGlobal $probe)) }
+        finally { Remove-Item -LiteralPath (Join-Path $OcDir $probe) -Force }
+    }
+    if ($Apart) {
+        foreach ($rel in @('commands/ideate.md', 'commands/stridify.md', 'agents/requirements-decomposer.md', 'agents/requirements-reviewer.md', 'skills/stride-ideation', 'stride-ideation')) {
+            $old = Join-Path $DefaultGlobal $rel
+            if (Test-Path -LiteralPath $old) { $OldGlobal += $old }
+        }
     }
     # AGENTS.md orients the main agent. Preserve any existing user-authored file
     # by confining our content to an idempotent, clearly delimited managed block:
@@ -129,14 +180,14 @@ try {
     $BeginMarker = '<!-- BEGIN stride-ideation -->'
     $EndMarker   = '<!-- END stride-ideation -->'
     $NoteMarker  = '<!-- Managed by the stride-opencode-ideation installer; content between these markers is regenerated on each install. Add your own notes outside this block. -->'
-    $Bundle      = (Get-Content -Raw (Join-Path $Src 'AGENTS.md')).TrimEnd("`r", "`n")
+    $Bundle      = (Get-Content -Raw -LiteralPath (Join-Path $Src 'AGENTS.md')).TrimEnd("`r", "`n")
     $Block       = $BeginMarker + "`n" + $NoteMarker + "`n" + $Bundle + "`n" + $EndMarker
 
-    if (-not (Test-Path $DestAgents)) {
-        Set-Content -Path $DestAgents -Value ($Block + "`n") -NoNewline
+    if (-not (Test-Path -LiteralPath $DestAgents)) {
+        Set-Content -LiteralPath $DestAgents -Value ($Block + "`n") -NoNewline
     } else {
         # Read as plain text; never evaluate or source the destination contents.
-        $Existing = Get-Content -Raw $DestAgents
+        $Existing = Get-Content -Raw -LiteralPath $DestAgents
         # Locate a WELL-FORMED managed block: the first LINE that is exactly the
         # BEGIN marker and the first LINE that is exactly the END marker, where
         # END follows BEGIN. Whole-line matching mirrors install.sh's
@@ -160,12 +211,12 @@ try {
             $after = @()
             if ($endLine -lt ($lines.Count - 1)) { $after = $lines[($endLine + 1)..($lines.Count - 1)] }
             $newLines = @($before) + ($Block -split "`n") + @($after)
-            Set-Content -Path $DestAgents -Value (($newLines -join "`n")) -NoNewline
+            Set-Content -LiteralPath $DestAgents -Value (($newLines -join "`n")) -NoNewline
         } else {
             # Existing user file with no well-formed managed block (including an
             # orphaned BEGIN with no END after it): append, preserving content.
             $sep = if ($Existing.EndsWith("`n")) { "`n" } else { "`n`n" }
-            Add-Content -Path $DestAgents -Value ($sep + $Block + "`n") -NoNewline
+            Add-Content -LiteralPath $DestAgents -Value ($sep + $Block + "`n") -NoNewline
         }
     }
 } finally {
@@ -176,6 +227,15 @@ Write-Host ''
 Write-Host "Stride Ideation for OpenCode installed into $OcDir"
 Write-Host "Helpers and fixtures: $PkgDir"
 Write-Host 'There is NO plugin to register in opencode.json — ideation has no hooks.'
+if ($Ignored) {
+    Write-Host 'Note: XDG_CONFIG_HOME does not hold an absolute path, so this install is in ~/.config/opencode. OpenCode uses the value as it is and will not list this install; set the variable to an absolute path and install again, or unset it.'
+}
+if ($OldGlobal.Count -gt 0) {
+    Write-Host ("Note: another global install of stride-ideation is in ~/.config/opencode, which OpenCode does not read while XDG_CONFIG_HOME is set (left in place; remove these if you do not need them): " + ($OldGlobal -join ', '))
+}
+if ($OldTests.Count -gt 0) {
+    Write-Host ("Note: an earlier install copied this bundle's own tests, which nothing uses (left in place; you can remove them): " + ($OldTests -join ', '))
+}
 if ($Legacy.Count -gt 0) {
     Write-Host ("Note: an older install left these stride-ideation files in the shared lib/ and fixtures/ (no longer used, left in place; remove them if no other bundle needs them): " + ($Legacy -join ', '))
 }

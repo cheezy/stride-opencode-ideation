@@ -41,7 +41,7 @@ if (-not (Test-Path (Join-Path $Commands 'ideate.md'))) {
 
 $ResolverFirst = '# Find the helpers: the project install, then the global install, then a stride-opencode-ideation checkout.'
 $Rule          = '**Every bash call is a fresh shell.**'
-$AlwaysSet     = @('HOME', 'ZSH_VERSION', 'STI_ROOT', 'STI_LIB')
+$AlwaysSet     = @('HOME', 'XDG_CONFIG_HOME', 'ZSH_VERSION', 'STI_ROOT', 'STI_LIB')
 # OpenCode's @-reference pattern for command templates (1.16); a match naming
 # one of this bundle's agents becomes an agent call at expansion time.
 $FileRef       = '(?<![\w`])@(\.?[^\s`,.]*(?:\.[^\s`,.]+)*)'
@@ -145,6 +145,18 @@ function Get-LintViolations([string]$Path) {
     return ,$out
 }
 
+# The lines of each block that find the helpers, one string per block.
+function Get-Lookups([string]$Path) {
+    foreach ($b in (Get-Blocks ([System.IO.File]::ReadAllText($Path) -split "`n"))) {
+        $body = @($b.Body)
+        $from = [array]::IndexOf($body, $ResolverFirst)
+        if ($from -lt 0) { continue }
+        $to = $from
+        while (($to -lt ($body.Count - 1)) -and (-not $body[$to].StartsWith('else echo '))) { $to++ }
+        ($body[$from..$to]) -join "`n"
+    }
+}
+
 Write-Host 'test-command-templates.ps1 — lint of the command templates'
 Write-Host ''
 
@@ -157,10 +169,14 @@ try {
         if ($v.Count -eq 0) { Pass "lint: commands/$f is clean" }
         else { Fail "lint: commands/$f has violations" (($v | Select-Object -First 5) -join ' | ') }
     }
+    $lookups = @(@('ideate.md', 'stridify.md') | ForEach-Object { Get-Lookups (Join-Path $Commands $_) })
+    $different = @($lookups | Select-Object -Unique).Count
+    if (($lookups.Count -ge 20) -and ($different -eq 1)) { Pass 'lint: every block of both commands looks for the helpers with the same text' }
+    else { Fail 'lint: every block of both commands looks for the helpers with the same text' "$different texts in $($lookups.Count) blocks" }
 
     $ideateLines = @(Get-Content -LiteralPath (Join-Path $Commands 'ideate.md'))
     $at = [array]::IndexOf($ideateLines, $ResolverFirst)
-    $resolverText = ($ideateLines[$at..($at + 5)]) -join "`n"
+    $resolverText = ($ideateLines[$at..($at + 6)]) -join "`n"
     function Plant([string]$Name, [string]$Body) {
         $p = Join-Path $tmp "$Name.md"
         [System.IO.File]::WriteAllText($p, "$Rule`n`n" + '```bash' + "`n$Body`n" + '```' + "`n")

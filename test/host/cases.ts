@@ -658,6 +658,17 @@ export function commandCases(host: Host, shell: Shell): Case[] {
   ];
 }
 
+/** The commands of the server with a global install. Its project has no install, so every helper comes from the global one. */
+export function globalCases(shell: Shell): Case[] {
+  const whole = stridifyCase("/stridify works from a global install in XDG_CONFIG_HOME", "hk-global", shell);
+  return [
+    {
+      ...whole,
+      check: (left) => [...whole.check(left), ...differs("the project has an install of its own", false, existsSync(join(left.project, ".opencode")))],
+    },
+  ];
+}
+
 /** Everything wrong with a case; nothing when it passed. */
 export function problemsOf(tested: Case, left: Left): string[] {
   return [...commandProblems(left, tested.command, tested.seen ?? tested.args, tested.repository !== false), ...tested.check(left)];

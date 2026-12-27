@@ -34,7 +34,7 @@ Both agents live at `agents/<name>.md` (OpenCode subagent format: `mode: subagen
 
 ## Installation
 
-OpenCode discovers skills, commands, and agents from `.opencode/` (project) or `~/.config/opencode/` (global), and reads `AGENTS.md` from the project root. Copy the pieces into place (the bundled `install.sh` / `install.ps1` does this):
+OpenCode discovers skills, commands, and agents from `.opencode/` (project) or its global folder (the installer takes `$XDG_CONFIG_HOME/opencode/` when that variable holds an absolute path, else `~/.config/opencode/`), and reads `AGENTS.md` from the project root. Copy the pieces into place (the bundled `install.sh` / `install.ps1` does this):
 
 ```
 skills/   -> .opencode/skills/
@@ -45,7 +45,7 @@ lib/      -> .opencode/stride-ideation/lib/
 fixtures/ -> .opencode/stride-ideation/fixtures/
 ```
 
-`lib/` (the `/stridify` helpers) and `fixtures/` (the smoke-test fixtures) go in a bundle-owned `stride-ideation/` directory (`~/.config/opencode/stride-ideation/` for a global install), never the shared `.opencode/lib/` that sibling Stride bundles also use; the commands find their helpers there (project install first, then global). **No plugin install** (no `"plugin"` entry in `opencode.json`) is needed — there is no TypeScript plugin.
+`lib/` (the `/stridify` helpers) and `fixtures/` (the smoke-test fixtures) go in a bundle-owned `stride-ideation/` directory (in the global folder for a global install), never the shared `.opencode/lib/` that sibling Stride bundles also use; the commands find their helpers there (project install first, then global). **No plugin install** (no `"plugin"` entry in `opencode.json`) is needed — there is no TypeScript plugin.
 
 ## Workflow Sequence
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a global install goes where OpenCode looks, and leaves out the bundle's own tests (D564)
+
+- **With `XDG_CONFIG_HOME` set, a global install was reported as done and OpenCode listed none of it.** OpenCode then reads `$XDG_CONFIG_HOME/opencode`, and both installers always wrote to `~/.config/opencode`. They now use the first when the variable holds an absolute path and the second otherwise, and print the folder they used. OpenCode uses a relative value as it is, which the XDG rule says to ignore, so the installers then print a note. The commands look for their helpers in the same places. A project install has not changed.
+- **An older copy in `~/.config/opencode` stays there** and is named in one line, so you can remove it yourself.
+- **The installers copied the bundle's 34 test suites and any `__pycache__` into your project**, to be committed with it. They no longer do, and an update names the ones an earlier install left. `/stridify` no longer makes a `__pycache__` in the installed `lib/` either.
+- `install.ps1` also works from and in a folder whose name holds a `[`.
+- The command that a saved prompt gives for checking a batch now quotes the helpers' folder, which may hold a space.
+- The host test installs globally with `XDG_CONFIG_HOME` set, and works `/stridify` from that install in both versions of OpenCode.
+
 ### Fixed — the board shows who created the goals, and both commands need a repository before their first question (D563)
 
 - **Goals and tasks showed no author.** `/stridify` said that it puts the running agent's name on each goal, and no step did. Step 8b now sets `created_by_agent` on every goal, replaces a name that the decomposer made up, and Step 8d does not commit a batch where one is missing or stands anywhere else (`lib/validate_batch.py --stamped`). The upload also carries the name as `agent_name` beside `goals`. A name of more than 255 characters, which Stride refuses, stops before the upload.

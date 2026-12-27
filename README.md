@@ -38,7 +38,7 @@ The two native slash commands:
 
 ## Installation
 
-OpenCode discovers skills in `.opencode/skills/`, commands in `.opencode/commands/`, and agents in `.opencode/agents/`, and reads `AGENTS.md` from the project root (or the global `~/.config/opencode/` equivalents).
+OpenCode discovers skills in `.opencode/skills/`, commands in `.opencode/commands/`, and agents in `.opencode/agents/`, and reads `AGENTS.md` from the project root (or their equivalents in its global folder, for which the installer takes `$XDG_CONFIG_HOME/opencode/` when that variable holds an absolute path, else `~/.config/opencode/`).
 
 ### Using the bundled installer
 
@@ -48,7 +48,7 @@ git clone https://github.com/cheezy/stride-opencode-ideation.git
 # Project-local (.opencode/ in the current directory)
 ./stride-opencode-ideation/install.sh
 
-# Global (~/.config/opencode/)
+# Global ($XDG_CONFIG_HOME/opencode/ when that is set to an absolute path, else ~/.config/opencode/)
 ./stride-opencode-ideation/install.sh --global
 ```
 
@@ -74,6 +74,8 @@ The installer only copies from a directory that is this bundle — one that has 
 | `skills/`, `commands/`, `agents/` | `.opencode/skills/`, `.opencode/commands/`, `.opencode/agents/` | `~/.config/opencode/skills/`, `.../commands/`, `.../agents/` |
 | `lib/`, `fixtures/` | `.opencode/stride-ideation/lib/`, `.opencode/stride-ideation/fixtures/` | `~/.config/opencode/stride-ideation/lib/`, `.../stride-ideation/fixtures/` |
 | `AGENTS.md` | `./AGENTS.md` (managed block) | `~/.config/opencode/AGENTS.md` (managed block) |
+
+`~/.config` stands for `$XDG_CONFIG_HOME` when that variable holds an absolute path; an empty one counts as unset. The installer and the commands also ignore a relative one, as the XDG rule says, but OpenCode uses it as it is and would not list the install, so the installer prints a `Note:` line: set an absolute path. The installer prints the folder it used, and the commands look there and then in `~/.config` for their helpers. If you set the variable after a global install, run the installer again: OpenCode no longer reads `~/.config/opencode/`. The installer leaves the older copy there in place and prints one `Note:` line naming it. This bundle's own test suites (`lib/test-*`) are not installed; copies from an earlier install also stay, and are named once.
 
 The helpers live in a `stride-ideation/` directory of their own, not the shared `.opencode/lib/` and `.opencode/fixtures/` that other Stride OpenCode bundles also install into. Installs before this layout copied them flat into those shared directories; the installer leaves any such files in place (another bundle may own a file of the same name) and prints one `Note:` line naming them, so you can remove them yourself.
 
@@ -124,6 +126,8 @@ cp     /tmp/stride-opencode-ideation/agents/*.md .opencode/agents/
 mkdir -p .opencode/stride-ideation
 cp -R /tmp/stride-opencode-ideation/lib       .opencode/stride-ideation/
 cp -R /tmp/stride-opencode-ideation/fixtures  .opencode/stride-ideation/
+# The bundle's own tests are of no use in your project
+rm -f .opencode/stride-ideation/lib/test-* .opencode/stride-ideation/lib/both_shells.sh
 ```
 
 There is **no `"plugin"` step** — this bundle ships no TypeScript plugin.

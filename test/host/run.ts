@@ -8,10 +8,10 @@
 // with its own installer and works its commands in both pinned releases,
 // against a model and a Stride API on 127.0.0.1. It uses no account and none of
 // the user's settings, and it stops and removes everything it made.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { commandCases, LISTED, makeProject, problemsOf, REPO, run, secretProblems, SHELLS, toolProblems, type Case, type Shell } from "./cases";
+import { commandCases, globalCases, LISTED, makeProject, problemsOf, REPO, run, secretProblems, SHELLS, toolProblems, type Case, type Shell } from "./cases";
 import { addressIn, connect, PASSWORD_ENV, type Kind, type OpenCode } from "./drive";
 import { startModelServer, type ModelServer, type Playing } from "./model-server";
 import { launch, ProcessTracker } from "./processes";
@@ -53,19 +53,21 @@ interface Server {
   install: "project" | "global";
 }
 // The global install has a server, and so a home, of its own: in a shared one it
-// would hide a project install that does not work.
+// would hide a project install that does not work. Its XDG_CONFIG_HOME is not
+// ~/.config, and has a space in it.
 const SERVERS: Server[] = [
   { shell: "bash", install: "project" },
   { shell: "zsh", install: "project" },
   { shell: "bash", install: "global" },
 ];
+const foldersOf = (dir: string, { install }: Server) => makeFolders(dir, install === "global" ? "my config" : undefined);
 
-const casesOf = (host: Host, { shell, install }: Server) => (install === "global" ? [] : commandCases(host, shell));
+const casesOf = (host: Host, { shell, install }: Server) => (install === "global" ? globalCases(shell) : commandCases(host, shell));
 const listsOn = ({ shell, install }: Server) => install === "global" || shell === "bash";
 
 export const CHECKS = {
   starts: (host: Host) => `${host}: OpenCode starts`,
-  lists: (host: Host, { install }: Pick<Server, "install">) => `${host}: OpenCode lists /ideate, /stridify, both agents and the skill after a ${install} install`,
+  lists: (host: Host, { install }: Pick<Server, "install">) => `${host}: OpenCode lists /ideate, /stridify, both agents and the skill after a ${install} install${install === "global" ? " in XDG_CONFIG_HOME" : ""}`,
   works: (host: Host, { shell }: Pick<Server, "shell">, { name }: Pick<Case, "name">) => `${host} ${shell}: ${name}`,
   tools: (host: Host) => `${host}: the tools each agent is offered are exactly the allowed ones`,
   secrets: (host: Host) => `${host}: an agent told to read .env gets a refusal and the model never sees the file's contents`,
@@ -174,13 +176,13 @@ function told(action: Playing["steps"][number]["action"]): string {
 }
 
 /** Works one case in a project of its own, and says what was wrong. */
-async function work(tested: Case, opencode: OpenCode, model: ModelServer, env: Record<string, string>, root: string, context: Context) {
+async function work(tested: Case, install: Server["install"], opencode: OpenCode, model: ModelServer, env: Record<string, string>, root: string, context: Context) {
   const project = join(root, tested.key);
   const stride = startStrideServer(tested.answer === "none" ? undefined : tested.answer);
   let playing: Playing | undefined;
   try {
     makeProject(project, env, tested.answer === "none" ? "http://127.0.0.1:9" : stride.url, tested.documents, tested.repository !== false);
-    installInto(project, context.host, env);
+    if (install === "project") installInto(project, context.host, env);
     playing = model.play(tested.play(project));
     const limit = AbortSignal.timeout(context.limits.case);
     let permissions: string[];
@@ -222,7 +224,10 @@ async function serve(program: string, server: Server, folders: Folders, context:
   try {
     const env = childEnv(folders, outside.url, shell === "zsh" ? find(SHELLS.zsh) : SHELLS.bash);
     writeConfig(host, folders, hostConfig(host, model.url));
-    if (install === "global") run("/bin/bash", [join(REPO, "install.sh"), "--global"], folders.start, env);
+    if (install === "global") {
+      run("/bin/bash", [join(REPO, "install.sh"), "--global"], folders.start, env);
+      if (existsSync(join(folders.home, ".config"))) throw new Error("the global install wrote to ~/.config, which OpenCode does not read when XDG_CONFIG_HOME is another folder");
+    }
     const drive = async (over: AbortSignal) => {
       const start = AbortSignal.timeout(limits.start);
       const url = await addressIn(logFile, AbortSignal.any([over, start])).catch((error) => {
@@ -236,7 +241,7 @@ async function serve(program: string, server: Server, folders: Folders, context:
         done(CHECKS.lists(host, server), await unlisted(opencode, project, limits.case / 6, over));
       }
       for (const tested of casesOf(host, server)) {
-        const { problems, playing } = await work(tested, opencode, model, env, folders.root, { ...context, signal: over });
+        const { problems, playing } = await work(tested, install, opencode, model, env, folders.root, { ...context, signal: over });
         done(CHECKS.works(host, server, tested), problems, playing && trace(playing));
       }
       if (model.unknown.length > 0) throw new Error(`requests that belong to no case: ${model.unknown.join("; ")}`);
@@ -274,7 +279,7 @@ async function testHost(release: Release, dir: string, context: Context): Promis
   }
   const calls = new Set<string>();
   for (const [i, server] of SERVERS.entries()) {
-    for (const call of await serve(program, server, makeFolders(join(dir, String(i))), context)) calls.add(call);
+    for (const call of await serve(program, server, foldersOf(join(dir, String(i)), server), context)) calls.add(call);
   }
   const idle = LISTED.agent.filter((name) => !agents.started.has(name)).map((name) => `no case that finished started ${name}`);
   report(CHECKS.tools(host), [...idle, ...agents.tools]);

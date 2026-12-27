@@ -120,18 +120,20 @@ export interface Folders {
   /** An empty folder for the server to start in; each case names its own project. */
   start: string;
   bin: string;
+  /** The server's XDG_CONFIG_HOME. OpenCode, the installer and the commands each take the global folder from it. */
+  config: string;
 }
 
-export function makeFolders(root: string): Folders {
-  const folders = { root, home: join(root, "h"), tmp: join(root, "t"), start: join(root, "s"), bin: join(root, "b") };
+/** `config` is the usual ~/.config, unless a server is to have another. */
+export function makeFolders(root: string, config = "h/.config"): Folders {
+  const folders = { root, home: join(root, "h"), tmp: join(root, "t"), start: join(root, "s"), bin: join(root, "b"), config: join(root, config) };
   for (const folder of Object.values(folders)) mkdirSync(folder, { recursive: true });
   return folders;
 }
 
-const xdg = ({ home }: Folders) => ({
-  // Not another name: the installer and the plugin look in ~/.config/opencode.
-  XDG_CONFIG_HOME: join(home, ".config"),
-  // Nor this one: the agents' rules refuse ~/.local/share/opencode/tool-output.
+const xdg = ({ home, config }: Folders) => ({
+  XDG_CONFIG_HOME: config,
+  // Not another name: the agents' rules refuse ~/.local/share/opencode/tool-output.
   XDG_DATA_HOME: join(home, ".local/share"),
   XDG_STATE_HOME: join(home, "s"),
   XDG_CACHE_HOME: join(home, "k"),

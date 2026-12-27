@@ -72,7 +72,17 @@ printf 'batch JSON: %s\n\n' "$BATCH_PATH"
 # --- Stage 1: validate_batch.py --------------------------------------------
 
 printf 'Stage 1: structural validation\n'
-if python3 "${SCRIPT_DIR}/validate_batch.py" "$BATCH_PATH" 2>"$SM_TMP/validate.err"; then
+# The validator opens the .env files of the project it runs in. The fixture has
+# nothing to do with the caller's, so check it in an empty one.
+VALIDATE_IN="."
+DRIFT_IN="."
+if [ "$MODE" = "dry" ]; then
+  VALIDATE_IN="$SM_TMP/empty"
+  mkdir -p "$VALIDATE_IN/.git"
+  # The fixture names its document from the folder above fixtures/.
+  DRIFT_IN="$PLUGIN_ROOT"
+fi
+if (cd "$VALIDATE_IN" && exec python3 "${SCRIPT_DIR}/validate_batch.py" "$BATCH_PATH") 2>"$SM_TMP/validate.err"; then
   ok "validate_batch.py accepts the batch"
 else
   nope "validate_batch.py rejected the batch" "$(cat "$SM_TMP/validate.err")"
@@ -82,7 +92,7 @@ rm -f "$SM_TMP/validate.err"
 # --- Stage 2: drift_check.py ------------------------------------------------
 
 printf '\nStage 2: source-spec drift check\n'
-python3 "${SCRIPT_DIR}/drift_check.py" "$BATCH_PATH" 2>"$SM_TMP/drift.err"
+(cd "$DRIFT_IN" && exec python3 "${SCRIPT_DIR}/drift_check.py" "$BATCH_PATH") 2>"$SM_TMP/drift.err"
 DRIFT_EXIT=$?
 case "$DRIFT_EXIT" in
   0)

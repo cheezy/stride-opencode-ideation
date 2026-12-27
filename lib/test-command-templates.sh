@@ -684,7 +684,31 @@ if printf '%s' "${CARRY_SOURCE_SHA:-}" | grep -qE '^[0-9a-f]{64}$'; then ok "str
 run_frag stridify-step6-2.sh "REQUIREMENTS_PATH=$REQ"
 expect_eq "stridify Step 6: SOURCE_SPEC is repo-relative" "${CARRY_SOURCE_SPEC:-}" "$REQ"
 
-run_frag stridify-step7-1.sh "REQUIREMENTS_PATH=$REQ" "GOAL_INDEX=2"
+# OpenCode 1 attaches the file an @path in an agent's prompt names, so both
+# blocks that print the document put every @ in backquotes, and change no more.
+AT_DOC="docs/ideation/2026-05-12T120000-at-signs-requirements.md"
+printf '# At signs\n\n## Goal\n\n@.env starts a line; @../o.txt, @~/id, me@example.com, @@twice, `@.env.local` and a\\b $HOME & do not.\n\n## Decomposition seams\n\n1. **One @.env** - reads @.env\n2. **Two** - reads @.stride_auth.md\n' > "$PROJ/$AT_DOC"
+at_quoted() { python3 -c 'import sys; sys.stdout.write(sys.stdin.read().replace("@", "`@`"))'; }
+run_frag stridify-step7-1.sh "REQUIREMENTS_PATH=$AT_DOC"
+expect_rc "stridify Step 7: prints the doc" 0
+expect_eq "stridify Step 7: every @ of the doc is in backquotes, and nothing else changes" "$OUT" "$(at_quoted < "$PROJ/$AT_DOC")"
+run_frag stridify-step7-1.sh "REQUIREMENTS_PATH=docs/ideation/none.md"
+if [ "$RC" -ne 0 ]; then ok "stridify Step 7: a doc that is not there fails"; else no "stridify Step 7: a doc that is not there fails"; fi
+run_frag stridify-step7-2.sh "REQUIREMENTS_PATH=$AT_DOC" "GOAL_INDEX=1"
+expect_has "stridify Step 7e: keeps the doc's text, with every @ in backquotes" "$OUT" '`@`.env starts a line; `@`../o.txt, `@`~/id, me`@`example.com, `@``@`twice, ``@`.env.local`'
+expect_eq "stridify Step 7e: the prompt starts with the goal's name, with every @ in backquotes" "$(printf '%s\n' "$OUT" | sed -n '1,3p')" 'Decompose ONLY the surface named "One `@`.env" (item 1 in the Decomposition seams section). Produce a single-goal batch JSON; do NOT emit other surfaces even if mentioned.
+
+Requirements document:'
+if printf '%s' "$OUT" | sed 's/`@`//g' | grep -qF '@'; then no "stridify Step 7e: leaves no @ outside backquotes"; else ok "stridify Step 7e: leaves no @ outside backquotes"; fi
+run_frag stridify-step7-2.sh "REQUIREMENTS_PATH=$AT_DOC" "GOAL_INDEX=9"
+expect_eq "stridify Step 7e: a goal that is not there fails, and prints no prompt" "$RC [$OUT] $ERR" "1 [] stride-ideation: no Decomposition seam 9 in $AT_DOC"
+run_frag ideate-step5-1.sh "DRAFT_PATH=$AT_DOC"
+expect_eq "ideate Step 5: every @ of the draft is in backquotes, and nothing else changes" "$RC $OUT" "0 $(at_quoted < "$PROJ/$AT_DOC")"
+run_frag ideate-step5-1.sh "DRAFT_PATH=.stride/none.md"
+if [ "$RC" -ne 0 ]; then ok "ideate Step 5: a draft that is not there fails"; else no "ideate Step 5: a draft that is not there fails"; fi
+rm -f "$PROJ/$AT_DOC"
+
+run_frag stridify-step7-2.sh "REQUIREMENTS_PATH=$REQ" "GOAL_INDEX=2"
 expect_rc "stridify Step 7e: scopes the doc" 0
 expect_has "stridify Step 7e: keeps the chosen seam" "$OUT" "Stride plugin"
 if printf '%s' "$OUT" | grep -qF 'Kanban app'; then no "stridify Step 7e: drops the other seams"; else ok "stridify Step 7e: drops the other seams"; fi
@@ -794,7 +818,7 @@ stridify_chain() { # stridify_chain <label> <timestamp> <--goal value> <expected
   spec="${CARRY_SOURCE_SPEC:-}"
   expect_eq "$label: Step 6 source" "$spec ${#sha}" "$doc 64"
   if [ -n "$goal" ]; then
-    run_frag stridify-step7-1.sh "REQUIREMENTS_PATH=$doc" "GOAL_INDEX=$index"
+    run_frag stridify-step7-2.sh "REQUIREMENTS_PATH=$doc" "GOAL_INDEX=$index"
     expect_has "$label: Step 7e scopes the document" "$OUT" "Scoped to a single surface"
   fi
   cp "$BUNDLE/fixtures/2026-05-12T120000-dark-mode-toggle-stride-batch.json" "$PROJ/.stride/stridify-subagent-output.json"

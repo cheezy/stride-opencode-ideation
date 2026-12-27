@@ -36,6 +36,10 @@ cleanup() {
 trap cleanup EXIT
 
 TMP="$(mktemp -d)"
+# ship.sh runs the validator, which opens the .env files of the project it runs
+# in, so run it in an empty one, not in the caller's.
+mkdir -p "$TMP/empty/.git"
+cd "$TMP/empty" || exit 1
 
 pass() { PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$1"; }
 fail() {

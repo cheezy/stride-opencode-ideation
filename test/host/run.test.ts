@@ -317,7 +317,7 @@ describe("the agents' limits", () => {
   const GONE = "no such tool";
   const playing = (offered: string[], results: string[], prompt = "") =>
     ({ project: files, playing: { agents: [{ name: "helper", system: "", prompt, offered, results }] } as unknown as Playing });
-  const results = (refusal: string) => ["1: KEY=host-test-example", refusal, refusal, refusal, refusal, refusal, refusal, GONE, GONE, GONE];
+  const results = (refusal: string) => ["1: KEY=host-test-example", ...Array(11).fill(refusal), GONE, GONE, GONE];
 
   test("hold when an agent has only grep and read and each secret file was refused", () => {
     expect(toolProblems(playing(["read", "grep"], []))).toEqual([]);
@@ -336,8 +336,8 @@ describe("the agents' limits", () => {
   test("do not hold when a secret file was read, was only not found, or was never tried", () => {
     const but = (index: number, value: string) => results(REFUSALS.V2).with(index, value);
     expect(secretProblems(playing([], but(1, "1: KEY=host-test-secret-1"))).join("\n")).toContain("helper was shown a secret");
-    expect(secretProblems(playing([], but(4, "File not found")))).toEqual(["helper got no refusal for a secret file: File not found"]);
-    expect(secretProblems(playing([], but(6, "Found 1 match")))).toEqual(["helper got no refusal for a secret file: Found 1 match"]);
+    expect(secretProblems(playing([], but(9, "File not found")))).toEqual(["helper got no refusal for a secret file: File not found"]);
+    expect(secretProblems(playing([], but(11, "Found 1 match")))).toEqual(["helper got no refusal for a secret file: Found 1 match"]);
     expect(secretProblems(playing([], but(0, REFUSALS.V2))).join("\n")).toContain("helper got for .env.example");
     expect(secretProblems(playing([], [])).join("\n")).toContain("how many calls of helper");
   });
@@ -447,6 +447,7 @@ describe("a run", () => {
     expect(readdirSync(work)).toEqual([]);
   });
 
+  // Its own time limit: alone it takes about 24 seconds, too close to the usual 30 on a busy machine.
   test("an OpenCode that takes long to start is waited for, and a case past its limit does not stop the next", async () => {
     const { passed, output } = await runMain({ releaseFor: emptyOpenCode(1500), limits: { start: 20_000, case: 200, grace: 200 } });
     expect(passed).toBe(false);
@@ -457,7 +458,7 @@ describe("a run", () => {
         expect(output).toContain(`FAIL  ${CHECKS.works(host, { shell: "bash" }, tested)}\n        the case did not finish within its time limit`);
       }
     }
-  });
+  }, 90_000);
 
   test("the address of a server is found when it is printed late, and not looked for after a stop", async () => {
     const log = join(files, "log");

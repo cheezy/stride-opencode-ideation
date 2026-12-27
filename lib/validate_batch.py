@@ -23,7 +23,9 @@ The named error variants:
                               task at or after the referencing task's own
                               position (forward reference)
   (f) secret_in_batch       - a string holds the value of a key, token or
-                              password from one of the project's .env files.
+                              password from one of the project's .env files,
+                              word for word. Values under 12 characters or
+                              with a space are not looked for.
                               An agent's search can return such a line, and
                               the batch is committed and sent to Stride. The
                               message names the key and the file, not the
@@ -44,8 +46,11 @@ from typing import Any, Iterator
 # Folders that hold other people's files.
 SKIPPED_DIRS = {".git", "node_modules", "deps", "_build", "vendor", "venv", ".venv"}
 ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*[=:]\s*(.*?)\s*")
-SECRET_NAME = re.compile(r"key|token|secret|pass|pwd|credential|auth", re.I)
-URL_WITH_PASSWORD = re.compile(r"\w+://[^/\s@]*:[^/\s@]+@")
+# A word that ends a part of the name: API_KEY and SECRET_KEY_BASE, not KEYBOARD
+# or AUTH_PROVIDER.
+SECRET_NAME = re.compile(r"(?:key|token|secret|pass|passwd|password|passphrase|pwd|credentials?)(?=[_.]|$)|auth$", re.I)
+URL_WITH_PASSWORD = re.compile(r"\w+://[^/\s@]*:([^/\s@]+)@")
+SHORTEST = 12
 
 
 def fail(message: str) -> "None":
@@ -66,7 +71,7 @@ def env_files() -> "Iterator[str]":
         folders[:] = sorted(set(folders) - SKIPPED_DIRS)
         for name in sorted(names):
             low = name.lower()
-            if (low.endswith(".env") or ".env." in low) and not low.endswith(".env.example"):
+            if (low.endswith((".env", ".envrc")) or ".env." in low) and not low.endswith(".env.example"):
                 yield os.path.relpath(os.path.join(folder, name))
 
 
@@ -86,9 +91,12 @@ def secrets_in(path: str) -> "Iterator[tuple[str, str]]":
         name, value = found.groups()
         quoted = re.match(r"""(["'])(.*?)\1""", value)
         value = quoted[2] if quoted else re.split(r"\s+#", value)[0]
-        if URL_WITH_PASSWORD.match(value):
+        url = URL_WITH_PASSWORD.match(value)
+        if url:
             yield name, value
-        elif SECRET_NAME.search(name) and len(value) >= 12 and "://" not in value and not re.search(r"\s", value):
+            if len(url[1]) >= SHORTEST:
+                yield name, url[1]
+        elif SECRET_NAME.search(name) and len(value) >= SHORTEST and "://" not in value and not re.search(r"\s", value):
             yield name, value
 
 

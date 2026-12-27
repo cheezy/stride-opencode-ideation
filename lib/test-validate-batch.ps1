@@ -6,7 +6,8 @@
 # a matching error substring for invalid docs).
 #
 # Full-parity port: every assertion in test-validate-batch.sh has a 1:1
-# counterpart here, with the same case labels in the same order. Error
+# counterpart here, with the same case labels in the same order, except check
+# (f), which is all Python: three cases show that it runs here. Error
 # substrings contain []-style brackets, so matching uses ordinal .Contains()
 # rather than -match/-like.
 #
@@ -34,6 +35,10 @@ Write-Host ''
 
 $TMP = Join-Path ([System.IO.Path]::GetTempPath()) "sti-validate-$(Get-Random)"
 New-Item -ItemType Directory -Path $TMP | Out-Null
+# The validator opens the .env files of the project it runs in, so run it in an
+# empty one, not in the caller's.
+$Empty = Join-Path $TMP 'empty'
+New-Item -ItemType Directory -Force (Join-Path $Empty '.git') | Out-Null
 
 $errFile = Join-Path $TMP 'last.err'
 
@@ -79,6 +84,7 @@ function Write-Fixture([string]$name, [string]$content) {
     return $path
 }
 
+Push-Location $Empty
 try {
     # --- (a) parse_error -------------------------------------------------------
 
@@ -272,7 +278,7 @@ try {
 '@
     Assert-FailsWith "(d) a non-object task fails" $f "goals[0].tasks[0] must be an object"
 
-    # (f) secret_in_batch: the check itself is Python, so two cases show it runs here.
+    # (f) secret_in_batch
     $project = Join-Path $TMP 'project'
     New-Item -ItemType Directory -Force (Join-Path $project '.git') | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $project '.env'), "API_KEY=made-up-key-0001`nAPP_NAME=made-up-name-0002`n")
@@ -286,6 +292,11 @@ try {
 {"goals": [{"title": "made-up-name-0002", "type": "goal", "tasks": [{"title": "T", "type": "work"}]}]}
 '@
         Assert-Ok "(f) a value whose name is no secret's passes" $f
+        # The smoke test's fixture holds this value, so only an empty project lets it pass.
+        [System.IO.File]::WriteAllText((Join-Path $project '.env'), "SMOKE_TOKEN=2026-05-12T120000-dark-mode-toggle-requirements.md`n")
+        $label = '(f) the smoke test passes in another project, and does not open its .env files'
+        $smoke = & (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $PSScriptRoot 'run_smoke_test.ps1') 6>&1
+        if ($LASTEXITCODE -eq 0) { Pass $label } else { Fail $label ($smoke -join "`n") }
     } finally {
         Pop-Location
     }
@@ -294,6 +305,7 @@ try {
         Assert-Ok "fixture still validates: $($fx.Name)" $fx.FullName
     }
 } finally {
+    Pop-Location
     Remove-Item -Recurse -Force $TMP -ErrorAction SilentlyContinue
 }
 

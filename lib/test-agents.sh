@@ -12,8 +12,12 @@
 #      settings for the same agent: OpenCode 1 then keeps the project's order
 #      for the keys both have, which can put a project's allow after "*".
 #   2. Allow exactly the tools its own text says it uses.
-#   3. Refuse to read .env files and .stride_auth.md, in any folder, and still
-#      read .env.example and ordinary files. Refuse the folder where OpenCode
+#   3. Refuse to read .env files, .stride_auth.md and key files, in any folder, and still
+#      read .env.example and ordinary files. OpenCode 1 compares letter by
+#      letter, and OpenCode 2 ignores only case, but the disk of a Mac takes
+#      .ENV for .env and also a long s for an s. So there is a rule for each
+#      way to write env and pem, and a ? stands for the letters that have such
+#      a twin. Refuse the folder where OpenCode
 #      saves long tool output, which OpenCode 1 opens to every agent unless
 #      a rule names it.
 #
@@ -40,6 +44,8 @@ if [ ! -d "$BUNDLE/agents" ]; then
 fi
 
 exec python3 -I - "$BUNDLE/agents" <<'PY'
+import functools
+import itertools
 import pathlib
 import re
 import sys
@@ -52,7 +58,10 @@ patch question read shell skill subagent task todoread todowrite webfetch websea
 write tool_of_a_later_version""".split()
 
 SECRET = [".env", ".env.local", "config/.env.production", "apps/web/.env",
-          ".env.example.local", ".stride_auth.md", "sub/.stride_auth.md"]
+          ".env.example.local", ".stride_auth.md", "sub/.stride_auth.md", "old.stride_auth.md",
+          ".envrc", "sub/.envrc", "server.pem", "certs/server.key",
+          ".ENV", "config/.Env.Local", "sub/.STRIDE_AUTH.MD", ".\u017ftride_auth.md", "sub/.\ufb06ride_auth.md",
+          "server.Pem", "certs/server.KEY", "certs/server.\u212aey"]
 TOOL_OUTPUT = ("external_directory", "~/.local/share/opencode/tool-output/*", "deny")
 # What a project's opencode.json may say for one of these agents.
 PROJECTS = [
@@ -62,7 +71,11 @@ PROJECTS = [
     {"read": "allow", "grep": "allow", "edit": "allow"},
 ]
 OPEN = [".env.example", "config/.env.example", "README.md", "lib/env.ex",
-        "src/environment.ts", "src/dotenv_loader.py", "docs/env.md"]
+        "src/environment.ts", "src/dotenv_loader.py", "docs/env.md", "lib/key.ex", "src/keys.ts",
+        "src/environment.prod.ts", "src/journey.tsx", ".formatter.exs", ".github/workflows/ci.yml", ".gitignore"]
+# What the disk of a Mac takes for these letters, besides their other case: tried
+# with every character up to U+FFFF.
+TWINS = {"s": ["\u017f"], "k": ["\u212a"], "st": ["\ufb05", "\ufb06"]}
 
 
 class Broken(Exception):
@@ -105,8 +118,21 @@ def rules_in(front):
 
 def matches(pattern, value, ignore_case=False):
     """OpenCode's wildcards: * is any text, also with slashes, and ? is one character."""
+    return wildcard(pattern, ignore_case).fullmatch(value) is not None
+
+
+@functools.lru_cache(maxsize=None)
+def wildcard(pattern, ignore_case):
     expression = re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".")
-    return re.fullmatch(expression, value, re.S | (re.I if ignore_case else 0)) is not None
+    # OpenCode 2 ignores the case of plain letters only.
+    return re.compile(expression, re.S | (re.I | re.A if ignore_case else 0))
+
+
+def spellings(name):
+    """Every way to write a name that the disk of a Mac takes for the same."""
+    for parts in ([name], *([name.replace("st", twin)] for twin in TWINS["st"] if "st" in name)):
+        letters = [{c, c.upper(), *TWINS.get(c, [])} for c in parts[0]]
+        yield from map("".join, itertools.product(*letters))
 
 
 def decide(rules, tool, path, ignore_case=False):
@@ -201,17 +227,21 @@ rules = rules_in(split(good)[0])
 expect("a project's own rules for every agent, which come before these, open nothing",
        [f"{tool} {path}" for tool, path in [("bash", "*"), ("subagent", "*"), ("read", ".env")]
         if decide([("*", "*", "allow"), ("read", "*", "allow")] + rules, tool, path) != "deny"])
-expect("an upper-case secret file is refused where OpenCode ignores case, as OpenCode 2 does on a Mac",
-       [path for path in [".ENV", "config/.Env.Local", "sub/.STRIDE_AUTH.md"]
-        if decide(rules, "read", path, ignore_case=True) != "deny"])
-expect("an upper-case secret file is not covered where it does not, as in OpenCode 1; README.md says so",
-       [path for path in [".ENV", "sub/.STRIDE_AUTH.md"] if decide(rules, "read", path) != "allow"])
+for version, ignore_case in [("OpenCode 1", False), ("OpenCode 2", True)]:
+    expect(f"{version} refuses every spelling of a secret file that a Mac's disk takes for the same",
+           [path for name in [".env", "sub/.env", "sub/.stride_auth.md", ".stride_auth.md", "x.pem", "x.key"]
+            for path in spellings(name) if decide(rules, "read", path, ignore_case) != "deny"][:5])
+expect("those spellings are the ones the disk of a Mac takes for the same",
+       [] if len(set(spellings(".stride_auth.md"))) == 3 * 2 ** 11 + 2 * 2 ** 10
+       and {"x.\u212aEy", "x.KEY"} < set(spellings("x.key")) else ["the list of spellings is not whole"])
 
 # Broken copies: (what is broken, the text replaced, its replacement, the complaint).
 DENY_ALL = '  "*": deny\n'
 BLOCK = good[good.index("permission:\n"):good.index("\n---\n") + 1]
 READ_ALL = '    "*": allow\n'
 AUTH = '    "*.stride_auth.md": deny\n'
+KEYS = good[good.index('    "*.pem": deny\n'):good.index("  grep: allow\n")]
+SPELLED = good[good.index('    ".??????_????.??": deny\n'):good.index('    "*.pem": deny\n')]
 SAVED = '  external_directory:\n    "~/.local/share/opencode/tool-output/*": deny\n'
 EXAMPLE = '    "*.env.example": allow\n'
 for name, old, new, complaint in [
@@ -227,9 +257,14 @@ for name, old, new, complaint in [
     ("asks for a tool its text does not use", SAVED, SAVED + "  bash: ask\n", "it allows ['bash'"),
     ("lacks a tool its text uses", "  grep: allow\n", "", "it allows ['read']"),
     ("allows every read", BLOCK, 'permission:\n  "*": deny\n  read: allow\n  grep: allow\n', "it may read .env"),
-    ("allows every read after the secret files", READ_ALL, "", "it may not read README.md"),
-    ("ends its read rules with allow", AUTH, AUTH + READ_ALL, "it may read .env"),
-    ("does not refuse .stride_auth.md", AUTH, "", "it may read .stride_auth.md"),
+    ("lacks the entry that allows ordinary files", READ_ALL, "", "it may not read README.md"),
+    ("ends its read rules with allow", KEYS, KEYS + READ_ALL, "it may read .env"),
+    ("does not refuse key files", KEYS, "", "it may read certs/server.key"),
+    ("does not refuse .stride_auth.md", AUTH, "", "it may read old.stride_auth.md"),
+    ("refuses only one spelling of .env", '    "*.ENV*": deny\n', "", "it may read .ENV"),
+    ("refuses only one spelling of .stride_auth.md", SPELLED, "", "it may read .\u017ftride_auth.md"),
+    ("has no rule for a letter that stands for st", SPELLED[SPELLED.index('    ".?????_'):], "", "it may read sub/.\ufb06ride_auth.md"),
+    ("refuses .key only with a plain k", '"*.?ey"', '"*.key"', "it may read certs/server.\u212aey"),
     ("refuses .env.example", EXAMPLE, "", "it may not read .env.example"),
     ("has no front matter", good, split(good)[1], "no front matter"),
     ("has an empty permission block", BLOCK, "permission:\n", "an empty permission block"),

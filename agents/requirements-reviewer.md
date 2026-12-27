@@ -10,10 +10,32 @@ permission:
     "~/.local/share/opencode/tool-output/*": deny
   read:
     "*": allow
-    "*.env": deny
-    "*.env.*": deny
+    "*.env*": deny
+    "*.enV*": deny
+    "*.eNv*": deny
+    "*.eNV*": deny
+    "*.Env*": deny
+    "*.EnV*": deny
+    "*.ENv*": deny
+    "*.ENV*": deny
     "*.env.example": allow
     "*.stride_auth.md": deny
+    ".??????_????.??": deny
+    "*/.??????_????.??": deny
+    ".?????_????.??": deny
+    "*/.?????_????.??": deny
+    "*.pem": deny
+    "*.peM": deny
+    "*.pEm": deny
+    "*.pEM": deny
+    "*.Pem": deny
+    "*.PeM": deny
+    "*.PEm": deny
+    "*.PEM": deny
+    "*.?ey": deny
+    "*.?eY": deny
+    "*.?Ey": deny
+    "*.?EY": deny
   grep: allow
 ---
 

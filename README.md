@@ -171,19 +171,19 @@ Both agents read project files, and a file's text can try to steer them, so Open
 
 - **They have two tools, `read` and `grep`.** Every other tool is off, also one that a later OpenCode adds. They cannot run a command, write a file, use the web or start another agent.
 - **They cannot leave the project directory**, except through a link in it.
-- **`read` refuses secret files:** `.env`, `.env.` with anything after it, other names that end in `.env`, and `.stride_auth.md`, in any folder. `.env.example` stays readable.
+- **`read` refuses secret files:** names with `.env` in them, such as `.env.local` and `.envrc`, `.stride_auth.md`, and names that end in `.pem` or `.key`, in any folder. Other ways to write these names that a Mac's disk takes for the same, such as `.ENV`, are refused too. `.env.example` stays readable.
 
 **The limits do not hide a secret file from search.** OpenCode checks the text an agent searches for, not the file it finds it in, so `grep` can still return a line from `.env` or `.stride_auth.md`. A search of the whole project skips the files in your `.gitignore`, but one that names the file or a pattern such as `.env*` does not. The agents' own text tells them never to do this; a hostile file could talk them out of it.
 
 Other ways past the limits:
 
+- A secret in a file with another name, such as `credentials.json` or `.npmrc`: `read` opens it. Only the agents' text tells them not to.
 - A link with another name that points to a secret file.
-- On a Mac, a name in other letters that the disk takes for the same, such as `.ENV` in OpenCode 1.
-- In OpenCode 1, your answer "always" when OpenCode asks to read `.env` or to leave the project. It then holds for the agents too. Answer "once" instead, or start a new session before you run a command here.
+- In OpenCode 1, your answer "always" when OpenCode asks to read `.env` or to leave the project. It then holds for the agents too, in every session until OpenCode ends, and no rule in the agent files can take it back. Answer "once" instead, or restart OpenCode before you run a command here.
 - In OpenCode 1, a rule `"**"` for one of these two agents in the project's own `opencode.json`. Other settings there cannot open more, but one that names an agent's `read` or `grep` switches that tool off.
 - In OpenCode 1, the folder where it saves long tool output, when you set `XDG_DATA_HOME`. In its normal place, `~/.local/share/opencode`, the agents cannot open it.
 
-What this means for you: a line an agent finds goes to your model provider, and could end up in the document or batch, which is committed and sent to Stride. `/stridify` refuses a batch that holds your Stride token or the value of a key, token or password from one of the project's `.env` files, but not one that an agent reworded, and nothing takes back what went to the model provider. Keep real secrets out of a project whose files you do not trust before you run `/ideate` or `/stridify` in it, and look at what an agent wrote before you approve it. To take search away as well, remove `grep: allow` from your installed copies of the two agent files; the agents can then only list folders and open files one by one.
+What this means for you: a line an agent finds goes to your model provider, and could end up in the document or batch, which is committed and sent to Stride. `/stridify` refuses a batch that holds your Stride token, or, word for word, the value of a key, token or password from one of the project's `.env` files. It does not look for a value shorter than 12 characters or with a space in it, for one that an agent reworded, or for a secret from another kind of file. `/ideate` does not check its document at all, and nothing takes back what went to the model provider. Keep real secrets out of a project whose files you do not trust before you run `/ideate` or `/stridify` in it, and look at what an agent wrote before you approve it. To take search away as well, remove `grep: allow` from your installed copies of the two agent files; the agents can then only list folders and open files one by one.
 
 **`@` in a requirements document.** OpenCode 1 attaches the file that an `@path` in an agent's prompt names, also `.env`, without asking. The commands therefore give the agents each `@` in backquotes, which prevents it. When you start one of the agents yourself with a document's text, do the same.
 

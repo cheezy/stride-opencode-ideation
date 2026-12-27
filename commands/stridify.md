@@ -397,11 +397,13 @@ done
 
 **(7d) Extracting the JSON.** On `success`, the contract is: **a single fenced ```json document, no prose outside.** Extract the fenced JSON block. If the response contains anything outside the fence — narrative preamble, multiple JSON blocks, a markdown summary — strip the prose and use ONLY the fenced JSON content. (A response with no fenced JSON block at all, multiple ambiguous fenced blocks, or unparseable JSON inside the fence is a `terminal` classification per the table above — not a `success` — and the loop exits via the terminal branch.)
 
-**(7e) Per-goal prompt scoping.** When `GOAL_SLUG` is unset (the `--goal` flag was absent), the prompt is the unmodified requirements doc text fenced inside a `Requirements document:` block — historical behavior is preserved byte-for-byte.
+**(7e) Per-goal prompt scoping.** When `GOAL_SLUG` is unset (the `--goal` flag was absent), the prompt is the text Step 7's block printed, fenced inside a `Requirements document:` block — the whole requirements doc, with only each `@` changed to `` `@` ``.
 
-When `GOAL_SLUG` is set, build a scoped prompt in two layers:
+When `GOAL_SLUG` is set, the block below prints the whole scoped prompt. It has two layers:
 
-1. **Doc surgery.** Use `sti_scope_doc_to_seam` from `lib/filename.sh` to produce a copy of the doc with its `## Decomposition seams` section pruned to keep only the matched seam item. Everything OUTSIDE the seams section (the seven gated sections — Problem, Goal, Outcome, Assumptions, Constraints, Non-goals, Success metrics — plus any Sketch or Open questions content) is preserved verbatim, so the subagent retains the full shared context. Inside the section, intro and trailing prose are dropped and replaced with a one-line notice — only the matched item's lines (start line + any continuation lines until the next item or the section's end) remain. `sti_scope_doc_to_seam` indexes the same items as `sti_extract_seams`, so `GOAL_INDEX` always selects the seam Step 2b resolved, whichever shape the section uses.
+1. **Doc surgery.** It uses `sti_scope_doc_to_seam` from `lib/filename.sh` to produce a copy of the doc with its `## Decomposition seams` section pruned to keep only the matched seam item. Everything OUTSIDE the seams section (the seven gated sections — Problem, Goal, Outcome, Assumptions, Constraints, Non-goals, Success metrics — plus any Sketch or Open questions content) is preserved verbatim, so the subagent retains the full shared context. Inside the section, intro and trailing prose are dropped and replaced with a one-line notice — only the matched item's lines (start line + any continuation lines until the next item or the section's end) remain. `sti_scope_doc_to_seam` indexes the same items as `sti_extract_seams`, so `GOAL_INDEX` always selects the seam Step 2b resolved, whichever shape the section uses.
+
+2. **Prompt directive.** The first line tells the subagent the target surface by its name, so a contract regression in the subagent (it ignores the scoped section and emits all seams it can infer) is at least called out explicitly. The block reads the name from the doc again, because the doc's author chose it: an `@path` in it must be in backquotes like any other.
 
    ```bash
    # Carried forward: REQUIREMENTS_PATH, GOAL_INDEX
@@ -416,18 +418,20 @@ When `GOAL_SLUG` is set, build a scoped prompt in two layers:
    else echo "stride-ideation: cannot find the stride-ideation helpers in .opencode/stride-ideation/lib, ~/.config/opencode/stride-ideation/lib or a stride-opencode-ideation checkout — run install.sh, then retry this step" >&2; exit 1; fi
    . "$STI_LIB/filename.sh" || exit 1
 
+   GOAL_RESOLVED="$(sti_resolve_goal "$REQUIREMENTS_PATH" "$GOAL_INDEX")" || { printf '%s\n' "stride-ideation: no Decomposition seam $GOAL_INDEX in $REQUIREMENTS_PATH" >&2; exit 1; }
+   GOAL_NAME="$(sti_goal_fields "$GOAL_RESOLVED" | \sed -n 's/^GOAL_NAME=//p')"
    SCOPED_DOC="$(sti_scope_doc_to_seam "$REQUIREMENTS_PATH" "$GOAL_INDEX")" || exit 1
    # Every @ in backquotes, as in Step 7's block and for the same reason.
-   printf '%s\n' "$SCOPED_DOC" | \sed 's/@/`@`/g'
+   {
+     printf 'Decompose ONLY the surface named "%s" (item %s in the Decomposition seams section). ' "$GOAL_NAME" "$GOAL_INDEX"
+     printf 'Produce a single-goal batch JSON; do NOT emit other surfaces even if mentioned.\n\nRequirements document:\n\n'
+     printf '%s\n' "$SCOPED_DOC"
+   } | \sed 's/@/`@`/g'
    ```
 
-   Its stdout is the document for the prompt; keep every `` `@` `` as printed. It goes into the dispatch prompt only — never paste it back into a `bash` call.
+   Its stdout is the dispatch's whole `prompt`: the directive line, `Requirements document:` and the scoped doc. Fence the doc, change nothing else, and keep every `` `@` `` as printed. It goes into the dispatch prompt only — never write the directive yourself from the carried `GOAL_NAME`, and never paste the text back into a `bash` call.
 
-2. **Prompt directive.** Prepend a one-line directive above the `Requirements document:` fence telling the subagent the target surface verbatim, so a contract regression in the subagent (it ignores the scoped section and emits all seams it can infer) is at least called out explicitly:
-
-   > `Decompose ONLY the surface named "<GOAL_NAME>" (item <GOAL_INDEX> in the Decomposition seams section). Produce a single-goal batch JSON; do NOT emit other surfaces even if mentioned.`
-
-The dispatch's `prompt` is then the directive line + a blank line + `Requirements document:` + a blank line + the fenced text that block printed. The on-disk JSON written in Step 8 must still satisfy the validator at `lib/validate_batch.py` — root-key `goals` with at least one entry. In `--goal` mode the validator's check (c) `empty_goals` still applies; a multi-goal output is shape-valid (the validator does not enforce single-goal-ness), so semantic correctness rests on the directive + the surgery.
+The on-disk JSON written in Step 8 must still satisfy the validator at `lib/validate_batch.py` — root-key `goals` with at least one entry. In `--goal` mode the validator's check (c) `empty_goals` still applies; a multi-goal output is shape-valid (the validator does not enforce single-goal-ness), so semantic correctness rests on the directive + the surgery.
 
 The reduced prompt size has a second benefit beyond intent: it lowers the per-dispatch token count, which correlates with both a lower risk of provider-overload errors and shorter roundtrips — one of the two motivations behind this flag's existence.
 
@@ -563,7 +567,7 @@ The validator enforces these named checks, in order (`lib/validate_batch.py`'s h
 | (c) `empty_goals` | `goals` missing, not an array, or empty | `root.goals is an empty array — the decomposer returned no goals` |
 | (d) `goal_missing_field` | A goal lacks `title`, `type`, or `tasks`; or a task is not an object with a non-empty string `title` and a `type` of `work` or `defect` (a task typed `goal` fails) | `goals[0].tasks[1] is missing required field 'type'` |
 | (e) `bad_dependency_index` | A task's `dependencies[]` index is out of range, negative, or a forward / self reference | `goals[0].tasks[1].dependencies references index 5 but goal only has 2 tasks (valid indices 0..1)` |
-| (f) `secret_in_batch` | The batch holds the value of a key, token or password from one of the project's `.env` files | `the batch holds the value of API_KEY from config/.env.production` |
+| (f) `secret_in_batch` | The batch holds, word for word, the value of a key, token or password from one of the project's `.env` files. A value shorter than 12 characters or with a space in it is not looked for | `the batch holds the value of API_KEY from config/.env.production` |
 
 A validation failure here is a **subagent regression** — the requirements-decomposer agent's contract guarantees a valid root-key=`goals` JSON. If you see one, the agent's prompt has drifted; surface the validator message verbatim and stop. Beyond each task's `title` and `type`, the validator does NOT check per-task Stride-API field shapes — those are the decomposer agent's responsibility, and any slip-through surfaces as a verbatim 422 in Step 9.
 

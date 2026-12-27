@@ -27,6 +27,10 @@ cleanup() {
 trap cleanup EXIT
 
 TMP="$(mktemp -d)"
+# The validator opens the .env files of the project it runs in, so run it in an
+# empty one, not in the caller's.
+mkdir -p "$TMP/empty/.git"
+cd "$TMP/empty" || exit 1
 
 assert_ok() {
   # Validator must exit 0 with no stderr output.
@@ -311,8 +315,14 @@ APP_NAME=made-up-name-0002
 DB_PASSWORD=short
 AUTH_URL=https://auth.example.invalid
 DATABASE_URL=postgres://me:made-up-pw@db.example.invalid/app
+CACHE_URL=redis://me:made-up-password-0006@cache.example.invalid
+AUTH_PROVIDER=made-up-provider-0007
+KEYBOARD_LAYOUT=made-up-layout-0008
+SECRET_KEY_BASE=made-up-base-0009
+BASIC_AUTH=made-up-basic-0010
 EOF
 printf 'TOKEN=made-up-token-0003 # note\n' > "$SECRETS/config/.ENV.Production"
+printf 'export API_TOKEN=made-up-token-0011\n' > "$SECRETS/.envrc"
 printf 'APP_SECRET=made-up-secret-0004\n' > "$SECRETS/.env.example"
 printf 'APP_SECRET=made-up-secret-0005\n' > "$SECRETS/node_modules/pkg/.env"
 
@@ -334,7 +344,14 @@ secret_case() {
 }
 secret_case "(f) a quoted key from .env in a parent folder fails, and is not printed" "made-up-key-0001" "the value of API_KEY from ../../.env"
 secret_case "(f) a token from an upper-case .env file in a subfolder fails" "made-up-token-0003" "the value of TOKEN from ../../config/.ENV.Production"
+secret_case "(f) a token from an .envrc file fails" "made-up-token-0011" "the value of API_TOKEN from ../../.envrc"
 secret_case "(f) an address with a password fails" "postgres://me:made-up-pw@db.example.invalid/app" "the value of DATABASE_URL"
+secret_case "(f) the password of an address fails by itself" "made-up-password-0006" "the value of CACHE_URL"
+secret_case "(f) a password under 12 characters in an address passes by itself" "made-up-pw" ""
+secret_case "(f) a value whose name has a secret's word in the middle fails" "made-up-base-0009" "the value of SECRET_KEY_BASE"
+secret_case "(f) a value whose name ends in auth fails" "made-up-basic-0010" "the value of BASIC_AUTH"
+secret_case "(f) a plain setting whose name starts with auth passes" "made-up-provider-0007" ""
+secret_case "(f) a plain setting whose name only holds the letters of key passes" "made-up-layout-0008" ""
 secret_case "(f) a value whose name is no secret's passes" "made-up-name-0002" ""
 secret_case "(f) a value too short to be told from a word passes" "short" ""
 secret_case "(f) an address without a password passes" "https://auth.example.invalid" ""
@@ -344,6 +361,14 @@ if [ "$(id -u)" -ne 0 ]; then
   chmod 000 "$SECRETS/.env"
   secret_case "(f) an .env file that cannot be read fails the check" "nothing" "no secret from ../../.env"
   chmod 600 "$SECRETS/.env"
+fi
+# The smoke test's fixture holds this value, so only an empty project lets it pass.
+printf 'SMOKE_TOKEN=2026-05-12T120000-dark-mode-toggle-requirements.md\n' > "$SECRETS/.env"
+label="(f) the smoke test passes in another project, and does not open its .env files"
+if smoke="$(cd "$SECRETS" && bash "$SCRIPT_DIR/run_smoke_test.sh" 2>&1)"; then
+  PASS=$(( PASS + 1 )); printf 'PASS  %s\n' "$label"
+else
+  FAIL=$(( FAIL + 1 )); printf 'FAIL  %s\n%s\n' "$label" "$smoke"
 fi
 
 for f in "$SCRIPT_DIR"/../fixtures/*-stride-batch.json; do

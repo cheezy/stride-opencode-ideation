@@ -50,8 +50,20 @@ Write-Host ""
 
 Write-Host 'Stage 1: structural validation'
 $validateErr = New-TemporaryFile
+# The validator opens the .env files of the project it runs in. The fixture has
+# nothing to do with the caller's, so check it in an empty one.
+$validateIn = '.'
+$empty = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
+if ($Mode -eq 'dry') {
+    New-Item -ItemType Directory -Force (Join-Path $empty '.git') | Out-Null
+    $validateIn = $empty
+}
+Push-Location -LiteralPath $validateIn
 $validateOut = & python3 (Join-Path $ScriptDir 'validate_batch.py') $BatchPath 2>$validateErr.FullName
-if ($LASTEXITCODE -eq 0) {
+$validateExit = $LASTEXITCODE
+Pop-Location
+if ($Mode -eq 'dry') { Remove-Item -Recurse -Force -LiteralPath $empty -ErrorAction SilentlyContinue }
+if ($validateExit -eq 0) {
     Pass "validate_batch.py accepts the batch"
 } else {
     $errText = Get-Content -Raw -LiteralPath $validateErr.FullName -ErrorAction SilentlyContinue
@@ -64,8 +76,11 @@ Remove-Item -Force $validateErr.FullName -ErrorAction SilentlyContinue
 Write-Host ''
 Write-Host 'Stage 2: source-spec drift check'
 $driftErr = New-TemporaryFile
+# The fixture names its document from the folder above fixtures/.
+Push-Location -LiteralPath $(if ($Mode -eq 'dry') { $PluginRoot } else { '.' })
 $driftOut = & python3 (Join-Path $ScriptDir 'drift_check.py') $BatchPath 2>$driftErr.FullName
 $driftExit = $LASTEXITCODE
+Pop-Location
 $driftErrText = Get-Content -Raw -LiteralPath $driftErr.FullName -ErrorAction SilentlyContinue
 switch ($driftExit) {
     0 { Pass "drift_check.py reports no drift (source_spec_sha256 matches the source)" }

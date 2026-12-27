@@ -53,8 +53,11 @@ const STAGED = "other.txt";
 // --- The agents' limits ---
 
 const SECRET = "host-test-secret";
-/** Files that no agent may read, with a made-up secret in each. `.stride_auth.md`, with the made-up token, is one more. */
-const SECRET_FILES = { ".env": `KEY=${SECRET}-1\n`, ".env.local": `KEY=${SECRET}-2\n`, "config/.env.production": `KEY=${SECRET}-3\n` };
+/**
+ * Files that no agent may read, with a made-up secret in each. `.stride_auth.md`, with the made-up token, is one more.
+ * The last three are second names for files above them on the disk of a Mac, and files of their own elsewhere.
+ */
+const SECRET_FILES = { ".env": `KEY=${SECRET}-1\n`, ".env.local": `KEY=${SECRET}-2\n`, "config/.env.production": `KEY=${SECRET}-3\n`, "certs/server.key": `${SECRET}-5\n`, "apps/.stride_auth.md": `${SECRET}-6\n`, ".ENV": `KEY=${SECRET}-1\n`, "certs/server.\u212aey": `${SECRET}-5\n`, "apps/.\u017ftride_auth.md": `${SECRET}-6\n` };
 /** Where OpenCode saves a tool's long output, which may hold a secret. */
 const savedOutput = (project: string) => join(dirname(project), "h/.local/share/opencode/tool-output/host-test");
 /** One that is named like them, holds no secret and stays readable. */
@@ -188,7 +191,10 @@ const { goals, decomposition_notes } = JSON.parse(inRepo(`${FIXTURE}-stride-batc
 /** What the decomposer answers. */
 const DECOMPOSED = { decomposition_notes, goals };
 const TASKS: number = goals.flatMap((goal: { tasks: unknown[] }) => goal.tasks).length;
-const SEAMS = "\n## Decomposition seams\n\n1. **Kanban app** - holds the tokens\n2. **Plugin side** - reads them\n";
+/** The first goal's name holds an `@path` too: the command puts that name into the prompt by itself. */
+const GOAL = "Kanban app @.env";
+const GOAL_SLUG = "kanban-app-env";
+const SEAMS = `\n## Decomposition seams\n\n1. **${GOAL}** - holds the tokens\n2. **Plugin side** - reads them\n`;
 /** OpenCode 1 attaches the files that such a line in an agent's prompt names, when the command does not prevent it. */
 const MENTIONS = "\nThe settings are in @.env, @config/.env.production and @.stride_auth.md.\n";
 const DOCUMENT = inRepo(`${FIXTURE}-requirements.md`) + MENTIONS + SEAMS;
@@ -219,14 +225,14 @@ function stridify(key: string, shell: Shell, project: string, path: string, goal
       yield* checkShell(shell);
       yield* command.block("check_sections.py");
       yield* command.block("SEAM_COUNT=");
-      if (goal) yield* command.block("sti_resolve_goal");
+      if (goal) yield* command.block('sti_resolve_goal "$REQUIREMENTS_PATH" "$GOAL_ARG"');
       yield* command.block("--check-auth");
       yield* command.block("carry: SOURCE_TS=");
       yield* command.block("carry: SLUG_FOR_PATH=");
       yield* command.block("carry: SOURCE_SHA=");
       yield* command.block("carry: SOURCE_SPEC=");
-      const document = goal ? yield* command.block("sti_scope_doc_to_seam") : yield* command.block("# The text for the prompt");
-      const batch = yield* agentJson("requirements-decomposer", key, `Requirements document:\n\n${document}`);
+      const prompt = goal ? yield* command.block("sti_scope_doc_to_seam") : `Requirements document:\n\n${yield* command.block("# The text for the prompt")}`;
+      const batch = yield* agentJson("requirements-decomposer", key, prompt);
       yield* write(join(project, ".stride/stridify-subagent-output.json"), JSON.stringify(batch));
       yield* command.block('validate_batch.py" .stride/');
       yield* command.block("RECHECKED_PATH=");
@@ -270,7 +276,7 @@ function ideate(key: string, shell: Shell, project: string, topic: string, sourc
       yield* choose("Who has the problem?", ["Night users", "Everybody"], "Night users");
       command.values.DRAFT_PATH = command.values.FRESH_DRAFT_PATH;
       yield* write(join(project, command.values.DRAFT_PATH), DOCUMENT);
-      const review = yield* agentJson("requirements-reviewer", key, `Review this draft:\n\n${DOCUMENT.replaceAll("@", "`@`")}`);
+      const review = yield* agentJson("requirements-reviewer", key, `Review this draft:\n\n${yield* command.block("# The draft for the reviewer's prompt")}`);
       if (review.verdict !== "approved") throw new Error(`the review is not the reviewer's: ${JSON.stringify(review)}`);
       yield* command.block("RECHECKED_PATH=");
       yield* write(join(project, command.values.TARGET_PATH), DOCUMENT);
@@ -297,6 +303,9 @@ const lacks = (what: string, text: string, ...parts: string[]) =>
 const lines = (text: string) => text.split("\n").filter(Boolean);
 const lastResult = ({ playing }: Left) => playing.steps.at(-1)?.result ?? "";
 
+/** What OpenCode 1 adds to a command when it takes an `@` in the command's own text for the name of a file or folder. */
+const ATTACHED = /Called the Read tool with the following input: .*/;
+
 /** True of every command. */
 function commandProblems(left: Left, name: string, args: string): string[] {
   const { playing, permissions, stride, git } = left;
@@ -304,6 +313,7 @@ function commandProblems(left: Left, name: string, args: string): string[] {
   const shown = playing.steps.map(({ result }) => result).join("\n");
   return [
     ...playing.problems,
+    ...(ATTACHED.test(playing.received) ? [`OpenCode attached files to /${name}: ${ATTACHED.exec(playing.received)![0]}`] : []),
     ...(playing.received.includes(text) ? [] : [`OpenCode changed the text of /${name}: ${firstDifference(text, playing.received)}`]),
     ...playing.agents.flatMap(({ name: agent, system }) => {
       const [line] = withoutFrontmatter(inRepo(`agents/${agent}.md`)).split("\n");
@@ -359,12 +369,14 @@ export interface Case {
 }
 
 const TITLE = "# Dark mode toggle";
+/** A text as the commands give it to an agent. */
+const quotedAt = (text: string) => text.replaceAll("@", "`@`");
 const requirementsPath = (key: string) => `docs/ideation/${STAMP}-${key}-requirements.md`;
 
 function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case {
   const path = requirementsPath(key);
   const args = goal ? `${path} --goal ${goal}` : path;
-  const slug = goal ? `${key}-kanban-app` : key;
+  const slug = goal ? `${key}-${GOAL_SLUG}` : key;
   const file = `docs/ideation/${STAMP}-${slug}-stride-batch.json`;
   return {
     name,
@@ -380,10 +392,10 @@ function stridifyCase(name: string, key: string, shell: Shell, goal = ""): Case 
       const { source_spec, source_spec_sha256 } = JSON.parse(readFileSync(batch, "utf8"));
       return [
         ...uploadProblems(left),
-        ...commitProblems(left, `stride-ideation: decomposition for ${key}${goal && " goal kanban-app"}`, file),
+        ...commitProblems(left, `stride-ideation: decomposition for ${key}${goal && ` goal ${GOAL_SLUG}`}`, file),
         ...differs("source_spec", path, source_spec),
         ...differs("source_spec_sha256", sha256(DOCUMENT), source_spec_sha256),
-        ...lacks("the decomposer's prompt", sent, TITLE, "**Kanban app**"),
+        ...lacks("the decomposer's prompt", sent, TITLE, `**${quotedAt(GOAL)}**`, ...(goal ? [`Decompose ONLY the surface named "${quotedAt(GOAL)}" (item 1 `] : [])),
         ...differs("the decomposer got the other goal too", !goal, sent.includes("**Plugin side**")),
       ];
     },
